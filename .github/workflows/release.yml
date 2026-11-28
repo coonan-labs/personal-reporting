@@ -16,7 +16,7 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-        environment: release
+    environment: release
     timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref_name }}
