@@ -18,16 +18,13 @@
 - Add contraints from freeze
   ([`db8ae6d`](https://github.com/coonan-labs/personal-reporting/commit/db8ae6d67c9771a19bea0b42f573d2d33f187733))
 
-- Add dbt.html to gitignore
-  ([#79](https://github.com/coonan-labs/personal-reporting/pull/79),
+- Add dbt.html to gitignore ([#79](https://github.com/coonan-labs/personal-reporting/pull/79),
   [`c624533`](https://github.com/coonan-labs/personal-reporting/commit/c62453352e8dd47580bb5f5e576d0914322c9a30))
 
-- Add dbt.html to gitignore
-  ([#76](https://github.com/coonan-labs/personal-reporting/pull/76),
+- Add dbt.html to gitignore ([#76](https://github.com/coonan-labs/personal-reporting/pull/76),
   [`ea2be76`](https://github.com/coonan-labs/personal-reporting/commit/ea2be765482ce411e6ddc980ca58146a4de22e60))
 
-- Add dbt.html to gitignore
-  ([#75](https://github.com/coonan-labs/personal-reporting/pull/75),
+- Add dbt.html to gitignore ([#75](https://github.com/coonan-labs/personal-reporting/pull/75),
   [`a72ce18`](https://github.com/coonan-labs/personal-reporting/commit/a72ce18984fe19c2e72d584f69ce713c1f4b26d0))
 
 - Address opencode review on PR #172; disable dlt telemetry project-wide
@@ -187,6 +184,18 @@
   ([#148](https://github.com/coonan-labs/personal-reporting/pull/148),
   [`80001b2`](https://github.com/coonan-labs/personal-reporting/commit/80001b2993e188ec6be384911b7b0413e873d774))
 
+- **ci**: Address final release review nits
+  ([#181](https://github.com/coonan-labs/personal-reporting/pull/181),
+  [`3fb28bc`](https://github.com/coonan-labs/personal-reporting/commit/3fb28bcaf918298dd0f4d80eeea9e0fa73dc3ca3))
+
+- **ci**: Address release workflow review feedback
+  ([#181](https://github.com/coonan-labs/personal-reporting/pull/181),
+  [`3fb28bc`](https://github.com/coonan-labs/personal-reporting/commit/3fb28bcaf918298dd0f4d80eeea9e0fa73dc3ca3))
+
+- **ci**: Address release workflow review findings
+  ([#181](https://github.com/coonan-labs/personal-reporting/pull/181),
+  [`3fb28bc`](https://github.com/coonan-labs/personal-reporting/commit/3fb28bcaf918298dd0f4d80eeea9e0fa73dc3ca3))
+
 - **ci**: Correct indentation of mock-steps workflow step
   ([#169](https://github.com/coonan-labs/personal-reporting/pull/169),
   [`85e5850`](https://github.com/coonan-labs/personal-reporting/commit/85e58501c3bb503ede5d7a9793d4dee9217c8680))
@@ -194,6 +203,10 @@
 - **ci**: Disable interactive opencode permission prompts
   ([#162](https://github.com/coonan-labs/personal-reporting/pull/162),
   [`6dd85a2`](https://github.com/coonan-labs/personal-reporting/commit/6dd85a211670a5ca3fc4b35a3506766da81b67c5))
+
+- **ci**: Harden release checks per review
+  ([#181](https://github.com/coonan-labs/personal-reporting/pull/181),
+  [`3fb28bc`](https://github.com/coonan-labs/personal-reporting/commit/3fb28bcaf918298dd0f4d80eeea9e0fa73dc3ca3))
 
 - **ci**: Lock down read-only opencode agents
   ([#162](https://github.com/coonan-labs/personal-reporting/pull/162),
@@ -272,6 +285,10 @@
 
 - **dbt**: Scope source freshness to tables expected to be fresh
   ([`e78d9f0`](https://github.com/coonan-labs/personal-reporting/commit/e78d9f08bbb9b6306418e82358e8a3553dcb3e52))
+
+- **e2e**: Only enable Google Secrets when configured
+  ([#181](https://github.com/coonan-labs/personal-reporting/pull/181),
+  [`3fb28bc`](https://github.com/coonan-labs/personal-reporting/commit/3fb28bcaf918298dd0f4d80eeea9e0fa73dc3ca3))
 
 - **fct_engagement_v1**: Cast engagement_id to varchar to match contract
   ([`5073312`](https://github.com/coonan-labs/personal-reporting/commit/50733127970b9bc77e17d5bd1ca324ee057c6de9))
@@ -464,6 +481,9 @@
   ([#148](https://github.com/coonan-labs/personal-reporting/pull/148),
   [`80001b2`](https://github.com/coonan-labs/personal-reporting/commit/80001b2993e188ec6be384911b7b0413e873d774))
 
+- **deps**: Bump actions/cache/restore from 5.0.5 to 6.1.0
+  ([`9ad4472`](https://github.com/coonan-labs/personal-reporting/commit/9ad44729b5cddb48842bd177a585923f966b1e02))
+
 - **deps**: Bump actions/cache/save from 5.0.5 to 6.1.0
   ([#177](https://github.com/coonan-labs/personal-reporting/pull/177),
   [`6004bc8`](https://github.com/coonan-labs/personal-reporting/commit/6004bc8812bbac60de6a6f3b3df21ced15e6502e))
@@ -472,9 +492,18 @@
   ([#176](https://github.com/coonan-labs/personal-reporting/pull/176),
   [`53f508c`](https://github.com/coonan-labs/personal-reporting/commit/53f508c0dc4bb5c57020d91c722075716ab0578f))
 
+- **deps**: Bump actions/deploy-pages from 4.0.5 to 5.0.1
+  ([`2e37202`](https://github.com/coonan-labs/personal-reporting/commit/2e372026a00fb7d19fe4332c621b114f96b7656e))
+
 - **deps**: Bump actions/download-artifact from 8.0.1 to 8.0.2
   ([#178](https://github.com/coonan-labs/personal-reporting/pull/178),
   [`da480b5`](https://github.com/coonan-labs/personal-reporting/commit/da480b556bf25e983e6ec34f19e528972dd6ce5b))
+
+- **deps**: Bump actions/setup-node from 6.4.0 to 7.1.0
+  ([`59053f2`](https://github.com/coonan-labs/personal-reporting/commit/59053f20618e6d28677f043a9880dbc12cce1b1c))
+
+- **deps**: Bump actions/upload-artifact from 6.0.0 to 7.0.2
+  ([`ba2ab89`](https://github.com/coonan-labs/personal-reporting/commit/ba2ab89193a42acd4880a57fb59e1942e94c8daf))
 
 - **deps**: Bump aiohttp in the pip group across 1 directory
   ([`b722588`](https://github.com/coonan-labs/personal-reporting/commit/b722588f455df12b3c1409f8d92ebead4577ee48))
@@ -482,6 +511,9 @@
 - **deps**: Bump anyio in the uv group across 1 directory
   ([#143](https://github.com/coonan-labs/personal-reporting/pull/143),
   [`786621e`](https://github.com/coonan-labs/personal-reporting/commit/786621e767a454ec48c1384157ed853654cfb355))
+
+- **deps**: Bump codecov/codecov-action from 5.5.5 to 7.1.1
+  ([`fc662f1`](https://github.com/coonan-labs/personal-reporting/commit/fc662f102ac7cc730d4ff7764d49f8c19796c1df))
 
 - **deps**: Bump deepdiff in the pip group across 1 directory
   ([`6c7a995`](https://github.com/coonan-labs/personal-reporting/commit/6c7a9957f35f454105cfab80df4704da2ad814a9))
@@ -505,8 +537,7 @@
   ([#180](https://github.com/coonan-labs/personal-reporting/pull/180),
   [`ca22201`](https://github.com/coonan-labs/personal-reporting/commit/ca222015a5c9660d8c7ecae11975aa5d479621a7))
 
-- **deps**: Bump oauthlib
-  ([#152](https://github.com/coonan-labs/personal-reporting/pull/152),
+- **deps**: Bump oauthlib ([#152](https://github.com/coonan-labs/personal-reporting/pull/152),
   [`ef9c5ec`](https://github.com/coonan-labs/personal-reporting/commit/ef9c5ec61b04a6d1cf80d9a0f977e89e7514e7de))
 
 - **deps**: Bump orjson in the pip group across 1 directory
@@ -612,6 +643,12 @@
 - **make**: Fix incorrect syntax
   ([`8d43235`](https://github.com/coonan-labs/personal-reporting/commit/8d432355c7e5d363dce0739793a06e2a9355c269))
 
+### Code Style
+
+- **ci**: Restore dependabot list indentation
+  ([#181](https://github.com/coonan-labs/personal-reporting/pull/181),
+  [`3fb28bc`](https://github.com/coonan-labs/personal-reporting/commit/3fb28bcaf918298dd0f4d80eeea9e0fa73dc3ca3))
+
 ### Continuous Integration
 
 - Fix test workflow working directory for dbt mock target
@@ -642,12 +679,10 @@
   ([#169](https://github.com/coonan-labs/personal-reporting/pull/169),
   [`85e5850`](https://github.com/coonan-labs/personal-reporting/commit/85e58501c3bb503ede5d7a9793d4dee9217c8680))
 
-- Fix dbt subpage configuration
-  ([#79](https://github.com/coonan-labs/personal-reporting/pull/79),
+- Fix dbt subpage configuration ([#79](https://github.com/coonan-labs/personal-reporting/pull/79),
   [`c624533`](https://github.com/coonan-labs/personal-reporting/commit/c62453352e8dd47580bb5f5e576d0914322c9a30))
 
-- Fix dbt subpage configuration
-  ([#76](https://github.com/coonan-labs/personal-reporting/pull/76),
+- Fix dbt subpage configuration ([#76](https://github.com/coonan-labs/personal-reporting/pull/76),
   [`ea2be76`](https://github.com/coonan-labs/personal-reporting/commit/ea2be765482ce411e6ddc980ca58146a4de22e60))
 
 - Replace workflow-specific blurb with gh-aw setup steps
@@ -686,23 +721,19 @@
   ([`2b3ed89`](https://github.com/coonan-labs/personal-reporting/commit/2b3ed89bfbaba7739a25c13dcc75c053e8e633a2))
 
 - Add adapter-aware dbt macros for safe casting, timestamp parsing, and date truncation with
-  corresponding documentation.
-  ([#88](https://github.com/coonan-labs/personal-reporting/pull/88),
+  corresponding documentation. ([#88](https://github.com/coonan-labs/personal-reporting/pull/88),
   [`a478ae8`](https://github.com/coonan-labs/personal-reporting/commit/a478ae8288d0e9ab67702da564fcde029e3fe0aa))
 
 - Add adapter-aware dbt macros for safe casting, timestamp parsing, and date truncation with
-  corresponding documentation.
-  ([#86](https://github.com/coonan-labs/personal-reporting/pull/86),
+  corresponding documentation. ([#86](https://github.com/coonan-labs/personal-reporting/pull/86),
   [`ff61b0c`](https://github.com/coonan-labs/personal-reporting/commit/ff61b0c3d00518e41403673b56d3eee353b50ab4))
 
 - Add adapter-aware dbt macros for safe casting, timestamp parsing, and date truncation with
-  corresponding documentation.
-  ([#84](https://github.com/coonan-labs/personal-reporting/pull/84),
+  corresponding documentation. ([#84](https://github.com/coonan-labs/personal-reporting/pull/84),
   [`df2e77a`](https://github.com/coonan-labs/personal-reporting/commit/df2e77a49307ba18f72581a87ca3389960aff436))
 
 - Add adapter-aware dbt macros for safe casting, timestamp parsing, and date truncation with
-  corresponding documentation.
-  ([#81](https://github.com/coonan-labs/personal-reporting/pull/81),
+  corresponding documentation. ([#81](https://github.com/coonan-labs/personal-reporting/pull/81),
   [`9764d0a`](https://github.com/coonan-labs/personal-reporting/commit/9764d0a2e84cb516195ae0d89eb54eda3326b08f))
 
 - Add adapter-aware dbt macros for safe casting, timestamp parsing, and date truncation with
@@ -758,20 +789,16 @@
 - Add initial dbt model, update notion tests
   ([`c2f5bb9`](https://github.com/coonan-labs/personal-reporting/commit/c2f5bb9187cd26dd5cc7751270e035fab9d2ae12))
 
-- Add macros to simplify models
-  ([#88](https://github.com/coonan-labs/personal-reporting/pull/88),
+- Add macros to simplify models ([#88](https://github.com/coonan-labs/personal-reporting/pull/88),
   [`a478ae8`](https://github.com/coonan-labs/personal-reporting/commit/a478ae8288d0e9ab67702da564fcde029e3fe0aa))
 
-- Add macros to simplify models
-  ([#86](https://github.com/coonan-labs/personal-reporting/pull/86),
+- Add macros to simplify models ([#86](https://github.com/coonan-labs/personal-reporting/pull/86),
   [`ff61b0c`](https://github.com/coonan-labs/personal-reporting/commit/ff61b0c3d00518e41403673b56d3eee353b50ab4))
 
-- Add macros to simplify models
-  ([#84](https://github.com/coonan-labs/personal-reporting/pull/84),
+- Add macros to simplify models ([#84](https://github.com/coonan-labs/personal-reporting/pull/84),
   [`df2e77a`](https://github.com/coonan-labs/personal-reporting/commit/df2e77a49307ba18f72581a87ca3389960aff436))
 
-- Add macros to simplify models
-  ([#81](https://github.com/coonan-labs/personal-reporting/pull/81),
+- Add macros to simplify models ([#81](https://github.com/coonan-labs/personal-reporting/pull/81),
   [`9764d0a`](https://github.com/coonan-labs/personal-reporting/commit/9764d0a2e84cb516195ae0d89eb54eda3326b08f))
 
 - Add macros to simplify models
@@ -988,6 +1015,13 @@
 - **agentcontainer**: Update Docker secrets, compose config, and entrypoint
   ([`9a9b703`](https://github.com/coonan-labs/personal-reporting/commit/9a9b703519246333989ec8ac4fd4f378f5dfcb6f))
 
+- **ci**: Implement semantic release workflow
+  ([#181](https://github.com/coonan-labs/personal-reporting/pull/181),
+  [`3fb28bc`](https://github.com/coonan-labs/personal-reporting/commit/3fb28bcaf918298dd0f4d80eeea9e0fa73dc3ca3))
+
+- **ci**: Run release job in the release environment
+  ([`ba11630`](https://github.com/coonan-labs/personal-reporting/commit/ba116307687b538c9e816481b33e1fb0040ab568))
+
 - **dbt**: Add core layer and replace fitbit with google health
   ([#144](https://github.com/coonan-labs/personal-reporting/pull/144),
   [`35c2734`](https://github.com/coonan-labs/personal-reporting/commit/35c273413a8a726a82ef31de7dc33f120860dce5))
@@ -1061,6 +1095,10 @@
   ([#139](https://github.com/coonan-labs/personal-reporting/pull/139),
   [`4c37c6f`](https://github.com/coonan-labs/personal-reporting/commit/4c37c6f89c1583682dd5818ac2b045070d9cb020))
 
+- **release**: Start versioning at 0.1.0 and address final review findings
+  ([#181](https://github.com/coonan-labs/personal-reporting/pull/181),
+  [`3fb28bc`](https://github.com/coonan-labs/personal-reporting/commit/3fb28bcaf918298dd0f4d80eeea9e0fa73dc3ca3))
+
 - **scripts**: Add mock API response generator and modularize data scrubbing
   ([`78f7e19`](https://github.com/coonan-labs/personal-reporting/commit/78f7e195f4f31e759d080522dce716d6e6b2f598))
 
@@ -1120,6 +1158,10 @@
 - **dlt**: Fix HubSpot and Notion unit tests
   ([#139](https://github.com/coonan-labs/personal-reporting/pull/139),
   [`4c37c6f`](https://github.com/coonan-labs/personal-reporting/commit/4c37c6f89c1583682dd5818ac2b045070d9cb020))
+
+- **e2e**: Default cloud e2e tests to MotherDuck
+  ([#181](https://github.com/coonan-labs/personal-reporting/pull/181),
+  [`3fb28bc`](https://github.com/coonan-labs/personal-reporting/commit/3fb28bcaf918298dd0f4d80eeea9e0fa73dc3ca3))
 
 - **google-health**: Cover civil bound date and unsupported inputs
   ([#158](https://github.com/coonan-labs/personal-reporting/pull/158),
