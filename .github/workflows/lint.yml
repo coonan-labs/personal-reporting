@@ -51,6 +51,6 @@ jobs:
           mise run dbt-compile-mock
 
       - name: Run dbt-bouncer checks
-        uses: godatadriven/dbt-bouncer@1c45e86dee870952f36c67371c9a5c0ac4139444 # v3.8
+        uses: godatadriven/dbt-bouncer@d6d39010edd528fbc72708619651a35b066bae57 # v4.8.0
         with:
           config-file: dbt/dbt-bouncer.yml
