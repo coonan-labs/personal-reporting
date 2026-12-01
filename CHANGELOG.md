@@ -1,6 +1,14 @@
 # CHANGELOG
 
 
+## v0.1.1 (2026-12-01)
+
+### Bug Fixes
+
+- Disable root key propagation on HubSpot source
+  ([`54fd9dd`](https://github.com/coonan-labs/personal-reporting/commit/54fd9dd609900cedafc2235f34d66db3a2d7b37e))
+
+
 ## v0.1.0 (2026-11-28)
 
 ### Bug Fixes
