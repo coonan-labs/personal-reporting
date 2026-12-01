@@ -62,7 +62,19 @@ def mark_archived(row: dict) -> dict:
     }
 
 
-@dlt.source
+# Root key propagation is disabled for this source. The only merge resources
+# are the HubSpot schemas resources, whose nested tables are max 1 level deep
+# (max_table_nesting=1), so the child rows' `_dlt_parent_id` already points
+# at the root row's `_dlt_id`, and merge deletes link nested rows through
+# the parent key. Leaving propagation enabled breaks DuckDB/MotherDuck loads:
+# dlt adds `_dlt_root_id` as a NOT NULL column to the nested tables, which
+# DuckDB cannot add to tables that already contain data (duckdb#3248). That
+# bit us on 2026-11-30, when the Nov 26 full refresh created the tables
+# without the column and the next incremental run failed at the load step.
+# See dlt docs, "Merge loading" ("Disable root key propagation"). A test
+# (test_hubspot_merge_resources_are_single_level) fails if a merge resource
+# with deeper nesting is ever added; revisit this setting then.
+@dlt.source(root_key=False)
 def hubspot_source(
     session: requests.Session | None = None,
     initial_date: str = "1970-01-01",
