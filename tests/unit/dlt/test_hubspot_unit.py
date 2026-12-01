@@ -23,6 +23,9 @@ from tests.unit.dlt.conftest import (
 
 pytestmark = pytest.mark.local
 
+# HubSpot API base URL, shared by the mock fixture and the tests below.
+BASE_URL = "https://api.hubapi.com"
+
 # All CRM objects in the HubSpot pipeline
 CRM_OBJECTS = [
     "contacts",
@@ -50,8 +53,6 @@ OBJECTS_WITH_ASSOCIATIONS = {
 
 @pytest.fixture
 def mock_hs_apis(monkeypatch: MonkeyPatch, mock_responses) -> Callable:
-    BASE_URL = "https://api.hubapi.com"
-
     # mock the dlt.secrets.value to prevent credential errors
     monkeypatch.setenv("SOURCES__HUBSPOT__API_KEY", "dummy_api_key")
     initial_starts: dict[str, str] = {}
@@ -290,20 +291,28 @@ def test_hubspot_refresh(
     assert len(table_rows2) == expected_rows
 
 
-def test_hubspot_schemas_no_root_key(mock_hs_apis, duckdb_pipeline):
+def test_hubspot_schemas_no_root_key(mock_hs_apis, mock_responses, duckdb_pipeline):
     """Root key propagation stays disabled for the HubSpot schemas resources.
 
     Regression test for the 2026-11-30 failure: the Nov 26 full refresh created
     hubspot__schemas__properties/associations without `_dlt_root_id`, and the
     next incremental run failed at the load step because dlt tried to add it
     as a NOT NULL column, which DuckDB cannot do. The source disables root key
-    propagation (max_table_nesting=1, so `_dlt_parent_id` already equals the
-    root id); these tables must never gain the column, and merge deletes must
-    still work through the parent key.
+    propagation (max_table_nesting=1, so the child rows' `_dlt_parent_id`
+    already points at the root row's `_dlt_id`); these tables must never gain
+    the column, and merge deletes must still work through the parent key.
+
+    Limitation: this guards the invariant for fresh pipelines. It does not
+    reproduce the exact Nov 30 state — tables without the column while the
+    stored schema still declared it — because that state arises from dlt's
+    normalizer timing and cannot be produced through the public pipeline API.
     """
     # GIVEN
     mock_hs_apis(endpoints=["schemas_contacts"])
     dataset = duckdb_pipeline.dataset_name
+    fixture = sample_data("hubspot__schemas_contacts.json")
+    expected_props = len(fixture["properties"])
+    expected_assocs = len(fixture["associations"])
 
     def table_state(table: str) -> tuple[list[str], int]:
         with duckdb_pipeline.sql_client() as client:
@@ -318,6 +327,16 @@ def test_hubspot_schemas_no_root_key(mock_hs_apis, duckdb_pipeline):
             rows = client.execute_sql(f"SELECT count(*) FROM {dataset}.{table}")[0][0]
         return cols, rows
 
+    def child_table_counts() -> tuple[int, int]:
+        """Assert the child tables have no root key column; return row counts."""
+        prop_cols, prop_rows = table_state("hubspot__schemas__properties")
+        assoc_cols, assoc_rows = table_state("hubspot__schemas__associations")
+        assert "_dlt_root_id" not in prop_cols
+        assert "_dlt_root_id" not in assoc_cols
+        assert "_dlt_parent_id" in prop_cols
+        assert "_dlt_parent_id" in assoc_cols
+        return prop_rows, assoc_rows
+
     # WHEN (1): first run creates the tables
     source = hubspot_source().with_resources("hubspot__schemas_contacts")
     info = duckdb_pipeline.run(source)
@@ -325,12 +344,9 @@ def test_hubspot_schemas_no_root_key(mock_hs_apis, duckdb_pipeline):
     # THEN (1): the nested tables are created without a root key column
     assert info.first_run is True
     assert info.has_failed_jobs is False
-    prop_cols, prop_rows = table_state("hubspot__schemas__properties")
-    assoc_cols, assoc_rows = table_state("hubspot__schemas__associations")
-    assert "_dlt_root_id" not in prop_cols
-    assert "_dlt_root_id" not in assoc_cols
-    assert prop_rows == 403
-    assert assoc_rows == 140
+    prop_rows, assoc_rows = child_table_counts()
+    assert prop_rows == expected_props
+    assert assoc_rows == expected_assocs
 
     # WHEN (2): second run merges the same data (the Nov 30 scenario)
     source2 = hubspot_source().with_resources("hubspot__schemas_contacts")
@@ -339,12 +355,67 @@ def test_hubspot_schemas_no_root_key(mock_hs_apis, duckdb_pipeline):
     # THEN (2): the merge succeeds and replaces rows instead of duplicating
     assert info2.first_run is False
     assert info2.has_failed_jobs is False
-    prop_cols2, prop_rows2 = table_state("hubspot__schemas__properties")
-    assoc_cols2, assoc_rows2 = table_state("hubspot__schemas__associations")
-    assert "_dlt_root_id" not in prop_cols2
-    assert "_dlt_root_id" not in assoc_cols2
-    assert prop_rows2 == 403
-    assert assoc_rows2 == 140
+    prop_rows2, assoc_rows2 = child_table_counts()
+    assert prop_rows2 == expected_props
+    assert assoc_rows2 == expected_assocs
+
+    # THEN (2b): child rows link to the root row through `_dlt_parent_id`
+    with duckdb_pipeline.sql_client() as client:
+        root_id = client.execute_sql(f"SELECT _dlt_id FROM {dataset}.hubspot__schemas")[0][0]
+        prop_parents = [
+            r[0]
+            for r in client.execute_sql(
+                f"SELECT DISTINCT _dlt_parent_id FROM {dataset}.hubspot__schemas__properties"
+            )
+        ]
+        assoc_parents = [
+            r[0]
+            for r in client.execute_sql(
+                f"SELECT DISTINCT _dlt_parent_id FROM {dataset}.hubspot__schemas__associations"
+            )
+        ]
+    assert prop_parents == [root_id]
+    assert assoc_parents == [root_id]
+
+    # WHEN (3): third run merges a reduced child payload
+    reduced = dict(fixture)
+    reduced["properties"] = fixture["properties"][:100]
+    reduced["associations"] = fixture["associations"][:50]
+    mock_responses.add(
+        mock_responses.GET,
+        re.compile(BASE_URL + r"/crm-object-schemas/v3/schemas/\w+"),
+        json=reduced,
+        status=200,
+    )
+    source3 = hubspot_source().with_resources("hubspot__schemas_contacts")
+    info3 = duckdb_pipeline.run(source3)
+
+    # THEN (3): stale child rows are deleted, not orphaned
+    assert info3.has_failed_jobs is False
+    prop_rows3, assoc_rows3 = child_table_counts()
+    assert prop_rows3 == len(reduced["properties"])
+    assert assoc_rows3 == len(reduced["associations"])
+
+
+def test_hubspot_merge_resources_are_single_level(monkeypatch):
+    """Every merge resource in the HubSpot source nests at most 1 level.
+
+    With root key propagation disabled, merge deletes link nested rows through
+    `_dlt_parent_id`, which only reaches one level. A future merge resource
+    with deeper nesting would silently orphan child rows, so this fails
+    loudly if one is added — revisit the `root_key=False` setting then.
+    """
+    monkeypatch.setenv("SOURCES__HUBSPOT__API_KEY", "dummy_api_key")
+    source = hubspot_source()
+    merge_resources = {
+        name: resource
+        for name, resource in source.resources.items()
+        if resource.write_disposition == "merge"
+    }
+    assert merge_resources, "expected at least one merge resource"
+    for name, resource in merge_resources.items():
+        assert resource.max_table_nesting is not None, name
+        assert resource.max_table_nesting <= 1, name
 
 
 def test_hubspot_pipeline(mock_hs_apis, duckdb_pipeline):
