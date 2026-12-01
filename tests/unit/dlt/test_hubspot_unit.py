@@ -291,7 +291,7 @@ def test_hubspot_refresh(
     assert len(table_rows2) == expected_rows
 
 
-def test_hubspot_schemas_no_root_key(mock_hs_apis, mock_responses, duckdb_pipeline):
+def test_hubspot_schemas_no_root_key(monkeypatch, mock_responses, duckdb_pipeline):
     """Root key propagation stays disabled for the HubSpot schemas resources.
 
     Regression test for the 2026-11-30 failure: the Nov 26 full refresh created
@@ -308,11 +308,33 @@ def test_hubspot_schemas_no_root_key(mock_hs_apis, mock_responses, duckdb_pipeli
     normalizer timing and cannot be produced through the public pipeline API.
     """
     # GIVEN
-    mock_hs_apis(endpoints=["schemas_contacts"])
+    # The schemas endpoint is mocked with a call-counting callback so the
+    # payload is deterministic: the full fixture for the first two runs, a
+    # reduced payload for the third. Registering a second response for the
+    # same URL would depend on the mock registry's match order, which is
+    # not guaranteed.
+    monkeypatch.setenv("SOURCES__HUBSPOT__API_KEY", "dummy_api_key")
     dataset = duckdb_pipeline.dataset_name
     fixture = sample_data("hubspot__schemas_contacts.json")
     expected_props = len(fixture["properties"])
     expected_assocs = len(fixture["associations"])
+    reduced = dict(fixture)
+    reduced["properties"] = fixture["properties"][:100]
+    reduced["associations"] = fixture["associations"][:50]
+    call_count = 0
+
+    def schemas_callback(request):
+        nonlocal call_count
+        call_count += 1
+        payload = reduced if call_count > 2 else fixture
+        return (200, {}, json.dumps(payload))
+
+    mock_responses.add_callback(
+        mock_responses.GET,
+        re.compile(BASE_URL + r"/crm-object-schemas/v3/schemas/\w+"),
+        callback=schemas_callback,
+        content_type="application/json",
+    )
 
     def table_state(table: str) -> tuple[list[str], int]:
         with duckdb_pipeline.sql_client() as client:
@@ -337,6 +359,27 @@ def test_hubspot_schemas_no_root_key(mock_hs_apis, mock_responses, duckdb_pipeli
         assert "_dlt_parent_id" in assoc_cols
         return prop_rows, assoc_rows
 
+    def assert_parent_linkage() -> None:
+        """Child rows link to the root row through `_dlt_parent_id`."""
+        with duckdb_pipeline.sql_client() as client:
+            root_id = client.execute_sql(
+                f"SELECT _dlt_id FROM {dataset}.hubspot__schemas WHERE id = {fixture['id']}"
+            )[0][0]
+            prop_parents = [
+                r[0]
+                for r in client.execute_sql(
+                    f"SELECT DISTINCT _dlt_parent_id FROM {dataset}.hubspot__schemas__properties"
+                )
+            ]
+            assoc_parents = [
+                r[0]
+                for r in client.execute_sql(
+                    f"SELECT DISTINCT _dlt_parent_id FROM {dataset}.hubspot__schemas__associations"
+                )
+            ]
+        assert prop_parents == [root_id]
+        assert assoc_parents == [root_id]
+
     # WHEN (1): first run creates the tables
     source = hubspot_source().with_resources("hubspot__schemas_contacts")
     info = duckdb_pipeline.run(source)
@@ -358,43 +401,19 @@ def test_hubspot_schemas_no_root_key(mock_hs_apis, mock_responses, duckdb_pipeli
     prop_rows2, assoc_rows2 = child_table_counts()
     assert prop_rows2 == expected_props
     assert assoc_rows2 == expected_assocs
-
-    # THEN (2b): child rows link to the root row through `_dlt_parent_id`
-    with duckdb_pipeline.sql_client() as client:
-        root_id = client.execute_sql(f"SELECT _dlt_id FROM {dataset}.hubspot__schemas")[0][0]
-        prop_parents = [
-            r[0]
-            for r in client.execute_sql(
-                f"SELECT DISTINCT _dlt_parent_id FROM {dataset}.hubspot__schemas__properties"
-            )
-        ]
-        assoc_parents = [
-            r[0]
-            for r in client.execute_sql(
-                f"SELECT DISTINCT _dlt_parent_id FROM {dataset}.hubspot__schemas__associations"
-            )
-        ]
-    assert prop_parents == [root_id]
-    assert assoc_parents == [root_id]
+    assert_parent_linkage()
 
     # WHEN (3): third run merges a reduced child payload
-    reduced = dict(fixture)
-    reduced["properties"] = fixture["properties"][:100]
-    reduced["associations"] = fixture["associations"][:50]
-    mock_responses.add(
-        mock_responses.GET,
-        re.compile(BASE_URL + r"/crm-object-schemas/v3/schemas/\w+"),
-        json=reduced,
-        status=200,
-    )
     source3 = hubspot_source().with_resources("hubspot__schemas_contacts")
     info3 = duckdb_pipeline.run(source3)
 
     # THEN (3): stale child rows are deleted, not orphaned
+    assert info3.first_run is False
     assert info3.has_failed_jobs is False
     prop_rows3, assoc_rows3 = child_table_counts()
     assert prop_rows3 == len(reduced["properties"])
     assert assoc_rows3 == len(reduced["associations"])
+    assert_parent_linkage()
 
 
 def test_hubspot_merge_resources_are_single_level(monkeypatch):
@@ -414,8 +433,8 @@ def test_hubspot_merge_resources_are_single_level(monkeypatch):
     }
     assert merge_resources, "expected at least one merge resource"
     for name, resource in merge_resources.items():
-        assert resource.max_table_nesting is not None, name
-        assert resource.max_table_nesting <= 1, name
+        assert resource.max_table_nesting is not None, f"{name} must set max_table_nesting"
+        assert resource.max_table_nesting <= 1, f"{name} must set max_table_nesting <= 1"
 
 
 def test_hubspot_pipeline(mock_hs_apis, duckdb_pipeline):
