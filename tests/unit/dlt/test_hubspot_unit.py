@@ -290,6 +290,63 @@ def test_hubspot_refresh(
     assert len(table_rows2) == expected_rows
 
 
+def test_hubspot_schemas_no_root_key(mock_hs_apis, duckdb_pipeline):
+    """Root key propagation stays disabled for the HubSpot schemas resources.
+
+    Regression test for the 2026-11-30 failure: the Nov 26 full refresh created
+    hubspot__schemas__properties/associations without `_dlt_root_id`, and the
+    next incremental run failed at the load step because dlt tried to add it
+    as a NOT NULL column, which DuckDB cannot do. The source disables root key
+    propagation (max_table_nesting=1, so `_dlt_parent_id` already equals the
+    root id); these tables must never gain the column, and merge deletes must
+    still work through the parent key.
+    """
+    # GIVEN
+    mock_hs_apis(endpoints=["schemas_contacts"])
+    dataset = duckdb_pipeline.dataset_name
+
+    def table_state(table: str) -> tuple[list[str], int]:
+        with duckdb_pipeline.sql_client() as client:
+            cols = [
+                r[0]
+                for r in client.execute_sql(
+                    "SELECT column_name FROM information_schema.columns "
+                    f"WHERE table_schema = '{dataset}' "
+                    f"AND table_name = '{table}' ORDER BY ordinal_position"
+                )
+            ]
+            rows = client.execute_sql(f"SELECT count(*) FROM {dataset}.{table}")[0][0]
+        return cols, rows
+
+    # WHEN (1): first run creates the tables
+    source = hubspot_source().with_resources("hubspot__schemas_contacts")
+    info = duckdb_pipeline.run(source)
+
+    # THEN (1): the nested tables are created without a root key column
+    assert info.first_run is True
+    assert info.has_failed_jobs is False
+    prop_cols, prop_rows = table_state("hubspot__schemas__properties")
+    assoc_cols, assoc_rows = table_state("hubspot__schemas__associations")
+    assert "_dlt_root_id" not in prop_cols
+    assert "_dlt_root_id" not in assoc_cols
+    assert prop_rows == 403
+    assert assoc_rows == 140
+
+    # WHEN (2): second run merges the same data (the Nov 30 scenario)
+    source2 = hubspot_source().with_resources("hubspot__schemas_contacts")
+    info2 = duckdb_pipeline.run(source2)
+
+    # THEN (2): the merge succeeds and replaces rows instead of duplicating
+    assert info2.first_run is False
+    assert info2.has_failed_jobs is False
+    prop_cols2, prop_rows2 = table_state("hubspot__schemas__properties")
+    assoc_cols2, assoc_rows2 = table_state("hubspot__schemas__associations")
+    assert "_dlt_root_id" not in prop_cols2
+    assert "_dlt_root_id" not in assoc_cols2
+    assert prop_rows2 == 403
+    assert assoc_rows2 == 140
+
+
 def test_hubspot_pipeline(mock_hs_apis, duckdb_pipeline):
     """
     Test that the HubSpot pipeline runs and loads data correctly.
