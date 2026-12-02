@@ -45,9 +45,13 @@ jobs:
       - name: Run SQL linting
         run: mise run dbt-lint
 
+      # dbt-bouncer v4 requires a populated catalog: compile --write-catalog
+      # introspects the built models, so build them first (v3 skipped
+      # catalog checks when the catalog was empty).
       - name: Generate dbt artifacts
         run: |
           mise run dbt-parse-mock
+          mise run dbt-build-mock
           mise run dbt-compile-mock
 
       - name: Run dbt-bouncer checks
