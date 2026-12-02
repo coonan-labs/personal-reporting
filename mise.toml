@@ -161,6 +161,10 @@ run = "uv run dbt parse --target mock"
 
 [tasks.dbt-compile-mock]
 description = "Compile dbt project and write catalog.json for bouncer"
+# Must run from dbt/: the mock profile's relative DuckDB path resolves
+# against the working directory, so compiling from the repo root
+# introspects an empty database and writes an empty catalog.
+dir = "dbt"
 run = "uv run dbt compile --target mock --write-catalog"
 
 [tasks.dbt-bouncer]
