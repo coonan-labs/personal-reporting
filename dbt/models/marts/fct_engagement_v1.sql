@@ -7,9 +7,20 @@
 -- Sources: stg_hubspot__engagements, stg_hubspot__engagement_contacts,
 --          stg_hubspot__contacts, dim_date
 -- Output: One row per engagement-contact association
--- Incremental: merge on engagement_key; new and changed engagements are
---          picked up by occurred_at (a full refresh catches late updates
---          to older engagements).
+-- Incremental: windowed recompute on occurred_at. Each incremental run
+--          reprocesses a trailing 7-day window: a pre-hook deletes target
+--          rows in the window (so an engagement whose associations changed
+--          is fully recomputed -- all its association rows are re-derived
+--          with the current associate_count and engagement_kind, not just
+--          the new row), then merge re-inserts the recomputed window. The
+--          watermark is max(date_key), which is the occurred_at date (the
+--          '1900-01-01' sentinel is a minimum, so it cannot skew max()),
+--          clamped to the current date so a corrupt future occurred_at
+--          cannot permanently advance it. Rows with a null occurred_at
+--          (date_key '1900-01-01') are reprocessed every run.
+--          Accepted risk: an association change to an engagement older than
+--          the 7-day window is not picked up until the monthly full refresh
+--          (see docs/source/incremental-risk.md).
 -- ============================================================================
 
 {{ config(
@@ -17,6 +28,7 @@
     unique_key = 'engagement_key',
     incremental_strategy = 'merge',
     on_schema_change = 'append_new_columns',
+    pre_hook = "{% if is_incremental() %}delete from {{ this }} where cast(date_key as date) >= (select least(max(cast(date_key as date)), current_date) - interval 7 day from {{ this }}) or date_key = '1900-01-01'{% endif %}",
 ) }}
 
 with
@@ -100,7 +112,10 @@ final as (
     left join stg_hubspot__contacts as ct on ec.contact_id = ct.contact_id
     left join dim_date as d on cast(e.occurred_at as date) = d.date_day
     {% if is_incremental() %}
-    where cast(e.occurred_at as date) >= (select max(cast(date_key as date)) from {{ this }})
+    -- Reprocess a trailing 7-day window so association changes to recent
+    -- engagements are fully recomputed (all siblings, not just the new row).
+    where cast(e.occurred_at as date) >= (select least(max(cast(date_key as date)), current_date) - interval 7 day from {{ this }})
+        or e.occurred_at is null
     {% endif %}
 
 )

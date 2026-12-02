@@ -7,9 +7,17 @@
 --
 -- Sources: core_sleep_sessions, core_exercise_sessions, dim_date
 -- Output: One row per sleep or exercise session
--- Incremental: merge on session_key; new and changed sessions are picked
---          up by started_at (a full refresh catches late corrections to
---          older sessions).
+-- Incremental: windowed recompute on started_at. Each incremental run
+--          reprocesses a trailing 7-day window: a pre-hook deletes target
+--          rows in the window (so sessions superseded by a more robust
+--          recording, e.g. STAGES replacing CLASSIC, are removed), then
+--          merge re-inserts the recomputed window. The watermark is clamped
+--          to the current time so a corrupt future started_at cannot
+--          permanently advance it. Rows with a null started_at are
+--          reprocessed every run (they fall back to session_date).
+--          Accepted risk: a change to a session older than the 7-day window
+--          is not picked up until the monthly full refresh (see
+--          docs/source/incremental-risk.md).
 -- ============================================================================
 
 {{ config(
@@ -17,6 +25,7 @@
     unique_key = 'session_key',
     incremental_strategy = 'merge',
     on_schema_change = 'append_new_columns',
+    pre_hook = "{% if is_incremental() %}delete from {{ this }} where started_at >= (select least(coalesce(max(started_at), current_timestamp), current_timestamp) - interval 7 day from {{ this }}) or started_at is null{% endif %}",
 ) }}
 
 with
@@ -144,7 +153,11 @@ final as (
     from sessions as s
     left join dim_date as d on s.session_date = d.date_day
     {% if is_incremental() %}
-    where s.started_at >= (select max(started_at) from {{ this }})
+    -- Reprocess a trailing 7-day window so late corrections and superseded
+    -- sessions are picked up; null started_at rows fall back to session_date
+    -- and are reprocessed every run.
+    where coalesce(s.started_at, cast(s.session_date as timestamp))
+        >= (select least(coalesce(max(started_at), current_timestamp), current_timestamp) - interval 7 day from {{ this }})
     {% endif %}
 
 )

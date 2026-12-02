@@ -6,9 +6,20 @@
 --
 -- Sources: int_habits (occurrences), dim_habit (goal rules), dim_date (keys)
 -- Output: One row per habit occurrence
--- Incremental: merge on habit_occurrence_key; new and changed occurrences
---          are picked up by habit_date (a full refresh catches late
---          corrections to older occurrences).
+-- Incremental: windowed recompute on habit_date. Each incremental run
+--          reprocesses a trailing 7-day window: a pre-hook deletes target
+--          rows in the window (so a reclassification that changes
+--          habit_key, e.g. met_1to1 to met_group, removes the orphaned old
+--          occurrence), then merge re-inserts the recomputed window. The
+--          watermark is max(date_key), which is the habit_date (the
+--          '1900-01-01' sentinel is a minimum, so it cannot skew max()),
+--          clamped to the current date so a corrupt future habit_date
+--          cannot permanently advance it. Rows with a null habit_date
+--          (date_key '1900-01-01') are reprocessed every run.
+--          Accepted risk: a change to dim_habit (e.g. a threshold change)
+--          retroactively changes is_complete for all historical occurrences
+--          and is not reprocessed until the monthly full refresh (see
+--          docs/source/incremental-risk.md).
 -- ============================================================================
 
 {{ config(
@@ -16,6 +27,7 @@
     unique_key = 'habit_occurrence_key',
     incremental_strategy = 'merge',
     on_schema_change = 'append_new_columns',
+    pre_hook = "{% if is_incremental() %}delete from {{ this }} where cast(date_key as date) >= (select least(max(cast(date_key as date)), current_date) - interval 7 day from {{ this }}) or date_key = '1900-01-01'{% endif %}",
 ) }}
 
 with
@@ -75,7 +87,12 @@ final as (
     left join dim_habit as g on h.habit = g.habit_key
     left join dim_date as d on h.habit_date = d.date_day
     {% if is_incremental() %}
-    where h.habit_date >= (select max(cast(date_key as date)) from {{ this }})
+    -- Reprocess a trailing 7-day window so reclassifications within the
+    -- window are fully recomputed (old habit_key row removed, new one
+    -- inserted). Threshold changes to dim_habit are not reprocessed here;
+    -- see the header note.
+    where h.habit_date >= (select least(max(cast(date_key as date)), current_date) - interval 7 day from {{ this }})
+        or h.habit_date is null
     {% endif %}
 
 )
