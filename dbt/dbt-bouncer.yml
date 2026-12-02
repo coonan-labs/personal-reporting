@@ -137,7 +137,9 @@ catalog_checks:
     description: DATE columns must end with _date.
     column_name_pattern: .*_date$
     types: [DATE]
-    exclude: ^.*time_spine.*$
+    # dim_date's grain column is date_day, dbt's time-spine column name;
+    # it cannot end in _date without diverging from the spine convention.
+    exclude: ^.*(time_spine|dim_date).*$
   - name: check_column_type_complies_to_column_name
     description: TIMESTAMP columns must end with _at.
     column_name_pattern: .*_at$
