@@ -124,6 +124,7 @@ def dbt_exe() -> str:
     dbt = _dbt_executable()
     if dbt is None:
         pytest.skip("dbt is not installed")
+    assert dbt is not None
     if not (DBT_DIR / "dbt_packages").is_dir():
         pytest.skip("dbt packages are not installed; run mise run dbt-deps")
     return dbt
