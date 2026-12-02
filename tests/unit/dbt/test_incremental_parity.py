@@ -8,6 +8,12 @@ Covers the opencode review findings on PR #192 (issue #87):
   (an empty target yields an unbounded window, not the last 7 days).
 - Rollout: fact tables predating the is_active column are migrated to active
   by an incremental run, with no NULL is_active left behind.
+- Backfill: a brand-new source row dated older than the window is still
+  loaded (a late-arriving backfill is not silently absent until the monthly
+  full refresh).
+- A source row whose event date moves out of the window is not falsely
+  soft-deleted (it stays active with its stale date until the monthly full
+  refresh).
 
 Marked ``dbt``: these are slow integration tests that run dbt builds, so
 they are excluded from the default ``mise run test`` task (``-m "not dbt"``)
@@ -27,6 +33,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 import duckdb
@@ -42,6 +49,14 @@ FACT_MODELS = (
     "fct_habit_occurrence_v1",
     "fct_engagement_v1",
 )
+
+# Grain key per fact, used to order snapshots deterministically (ordering by
+# column position would break if a model's column order ever changed).
+FACT_KEYS = {
+    "fct_health_session_v1": "session_key",
+    "fct_habit_occurrence_v1": "habit_occurrence_key",
+    "fct_engagement_v1": "engagement_key",
+}
 
 
 def _dbt_executable() -> str | None:
@@ -122,7 +137,7 @@ def _active_snapshot(duckdb_path: Path) -> dict[str, tuple[int, str]]:
         out: dict[str, tuple[int, str]] = {}
         for model in FACT_MODELS:
             rows = con.execute(
-                f"select * from reporting_dev.{model} where is_active order by 1"
+                f"select * from reporting_dev.{model} where is_active order by {FACT_KEYS[model]}"
             ).fetchall()
             digest = hashlib.sha256(repr(rows).encode()).hexdigest()
             out[model] = (len(rows), digest)
@@ -192,16 +207,25 @@ def test_superseded_session_is_soft_deleted(dbt_exe: str, dbt_project: Path) -> 
     baseline_count = _active_count(duckdb_path, "fct_health_session_v1")
 
     # The fixture here is the temp copy, so mutating it is safe (no restore).
+    # Dates are relative to today (yesterday's night), never hardcoded: the
+    # model excludes date_key > current_date, so a fixed past date would
+    # break if the test ever ran with a clock before it.
     fixture = _sleep_fixture(dbt_project)
     rows = list(csv.DictReader(fixture.read_text().splitlines()))
     tmpl = next(r for r in rows if "gap-fixture-20250218" in r["name"])
+    night = date.today() - timedelta(days=1)
+    night_str = night.strftime("%Y%m%d")
     classic = dict(tmpl)
-    classic["name"] = "users/1572136180662765935/dataTypes/sleep/dataPoints/test-classic-20250823"
+    classic["name"] = (
+        f"users/1572136180662765935/dataTypes/sleep/dataPoints/test-classic-{night_str}"
+    )
     classic["sleep__type"] = "CLASSIC"
-    classic["sleep__interval__start_time"] = "2025-08-23T22:00:00+00:00"
-    classic["sleep__interval__end_time"] = "2025-08-24T06:00:00+00:00"
+    classic["sleep__interval__start_time"] = f"{night.isoformat()}T22:00:00+00:00"
+    classic["sleep__interval__end_time"] = (
+        f"{(night + timedelta(days=1)).isoformat()}T06:00:00+00:00"
+    )
     classic["sleep__summary__minutes_asleep"] = "450"
-    classic["_dlt_id"] = "test-classic-20250823"
+    classic["_dlt_id"] = f"test-classic-{night_str}"
     rows.append(classic)
     with fixture.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
@@ -213,11 +237,13 @@ def test_superseded_session_is_soft_deleted(dbt_exe: str, dbt_project: Path) -> 
     assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
 
     stages = dict(classic)
-    stages["name"] = "users/1572136180662765935/dataTypes/sleep/dataPoints/test-stages-20250823"
+    stages["name"] = f"users/1572136180662765935/dataTypes/sleep/dataPoints/test-stages-{night_str}"
     stages["sleep__type"] = "STAGES"
-    stages["sleep__interval__end_time"] = "2025-08-24T06:30:00+00:00"
+    stages["sleep__interval__end_time"] = (
+        f"{(night + timedelta(days=1)).isoformat()}T06:30:00+00:00"
+    )
     stages["sleep__summary__minutes_asleep"] = "470"
-    stages["_dlt_id"] = "test-stages-20250823"
+    stages["_dlt_id"] = f"test-stages-{night_str}"
     rows.append(stages)
     with fixture.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
@@ -230,12 +256,12 @@ def test_superseded_session_is_soft_deleted(dbt_exe: str, dbt_project: Path) -> 
     classic_active = _query(
         duckdb_path,
         "select is_active from reporting_dev.fct_health_session_v1 "
-        "where session_id like '%test-classic-20250823%'",
+        f"where session_id like '%test-classic-{night_str}%'",
     )
     stages_active = _query(
         duckdb_path,
         "select is_active from reporting_dev.fct_health_session_v1 "
-        "where session_id like '%test-stages-20250823%'",
+        f"where session_id like '%test-stages-{night_str}%'",
     )
     assert classic_active == [(False,)], "superseded CLASSIC must be inactive"
     assert stages_active == [(True,)], "STAGES replacement must be active"
@@ -245,6 +271,103 @@ def test_superseded_session_is_soft_deleted(dbt_exe: str, dbt_project: Path) -> 
         "where is_active group by session_key having count(*) > 1)",
     )
     assert dupes == [(0,)], "active rows must be unique on session_key"
+
+
+def test_backfilled_old_session_is_loaded(dbt_exe: str, dbt_project: Path) -> None:
+    """A brand-new source row dated older than the window is still loaded.
+
+    Regression for rev-4 finding #1: before the backfill fix, a late-arriving
+    event dated more than 7-8 days before the current max was silently absent
+    until the monthly full refresh. A source row not yet in the target must be
+    loaded regardless of its event date.
+    """
+    duckdb_path = _duckdb_path(dbt_project)
+    _full_refresh_build(dbt_exe, dbt_project)
+    baseline_count = _active_count(duckdb_path, "fct_health_session_v1")
+
+    # Add a new sleep session dated well before the window (2025-01-15).
+    fixture = _sleep_fixture(dbt_project)
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    tmpl = next(r for r in rows if "gap-fixture-20250218" in r["name"])
+    backfill = dict(tmpl)
+    backfill["name"] = "users/1572136180662765935/dataTypes/sleep/dataPoints/test-backfill-20250115"
+    backfill["sleep__type"] = "STAGES"
+    backfill["sleep__interval__start_time"] = "2025-01-15T22:00:00+00:00"
+    backfill["sleep__interval__end_time"] = "2025-01-16T06:00:00+00:00"
+    backfill["sleep__summary__minutes_asleep"] = "440"
+    backfill["_dlt_id"] = "test-backfill-20250115"
+    rows.append(backfill)
+    with fixture.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
+    active = _query(
+        duckdb_path,
+        "select is_active from reporting_dev.fct_health_session_v1 "
+        "where session_id like '%test-backfill-20250115%'",
+    )
+    assert active == [(True,)], "backfilled old session must be loaded and active"
+
+
+def test_source_row_moving_out_of_window_stays_active(dbt_exe: str, dbt_project: Path) -> None:
+    """A source row whose date moves out of the window is not soft-deleted.
+
+    Regression for rev-4 finding #2: before the fix, the deactivated branch
+    compared against the windowed source, so a still-present source row that
+    moved out of the window falsely deactivated its target row. The target
+    row must stay active (with its stale date) until the monthly full refresh.
+    """
+    duckdb_path = _duckdb_path(dbt_project)
+    _full_refresh_build(dbt_exe, dbt_project)
+    baseline_count = _active_count(duckdb_path, "fct_health_session_v1")
+
+    # Add a new session dated yesterday, then move its date far into the past.
+    fixture = _sleep_fixture(dbt_project)
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    tmpl = next(r for r in rows if "gap-fixture-20250218" in r["name"])
+    night = date.today() - timedelta(days=1)
+    night_str = night.strftime("%Y%m%d")
+    moved = dict(tmpl)
+    moved["name"] = f"users/1572136180662765935/dataTypes/sleep/dataPoints/test-moved-{night_str}"
+    moved["sleep__type"] = "STAGES"
+    moved["sleep__interval__start_time"] = f"{night.isoformat()}T22:00:00+00:00"
+    moved["sleep__interval__end_time"] = f"{(night + timedelta(days=1)).isoformat()}T06:00:00+00:00"
+    moved["sleep__summary__minutes_asleep"] = "430"
+    moved["_dlt_id"] = f"test-moved-{night_str}"
+    rows.append(moved)
+    with fixture.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
+
+    # Move the session's date far into the past (outside the window).
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    for r in rows:
+        if f"test-moved-{night_str}" in r["name"]:
+            r["sleep__interval__start_time"] = "2025-01-10T22:00:00+00:00"
+            r["sleep__interval__end_time"] = "2025-01-11T06:00:00+00:00"
+    with fixture.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
+    active = _query(
+        duckdb_path,
+        "select is_active from reporting_dev.fct_health_session_v1 "
+        f"where session_id like '%test-moved-{night_str}%'",
+    )
+    assert active == [(True,)], "moved source row must stay active, not be soft-deleted"
 
 
 def test_incremental_run_on_empty_target_loads_all_rows(dbt_exe: str, dbt_project: Path) -> None:

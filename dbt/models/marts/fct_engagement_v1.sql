@@ -20,7 +20,14 @@
 --          change, so the cutoff cannot shift mid-run. Both the active and
 --          deactivated branches filter on the same effective date_key
 --          (coalesce(d.date_key, '1900-01-01')), so they cannot diverge for
---          dates outside the dim_date spine. An empty target yields an
+--          dates outside the dim_date spine. A source row not yet in the
+--          target is loaded even if its occurred_at is older than the window
+--          (a late-arriving backfill), so backfills are not silently absent
+--          until the monthly full refresh. The deactivated branch compares
+--          target keys against the unwindowed source key set, so a source
+--          row whose occurred_at moved out of the window is not falsely
+--          soft-deleted (it stays active with its stale date until the
+--          monthly full refresh). An empty target yields an
 --          unbounded window (the coalesce default is '1900-01-01'), so a
 --          truncated or reset table reloads all history. Rows predating the
 --          is_active column (is_active is null) outside the window are
@@ -30,8 +37,10 @@
 --          max(date_key), which is the occurred_at date (the '1900-01-01'
 --          sentinel is a minimum, so it cannot skew max()), clamped to the
 --          current date so a corrupt future occurred_at cannot permanently
---          advance it, and future-dated rows are excluded from the active
---          branch. Rows with a null occurred_at (date_key '1900-01-01')
+--          advance it, and future-dated rows within the dim_date spine are
+--          excluded from the active branch (dates beyond the spine map to
+--          the '1900-01-01' sentinel and are reprocessed). Rows with a null
+--          occurred_at (date_key '1900-01-01')
 --          are reprocessed every run. Downstream queries must filter
 --          is_active = true; the semantic model does so.
 --          Accepted risk: an association change to an engagement older than
@@ -117,7 +126,10 @@ window_start as (
 
 ),
 
--- Current associations: source rows in the window, active
+-- Current associations: source rows in the window, active. A source row
+-- not yet in the target is also loaded even if its occurred_at is older
+-- than the window (a late-arriving backfill), so it is not silently
+-- absent until the monthly full refresh.
 current_associations as (
 
     select
@@ -149,16 +161,37 @@ current_associations as (
     left join stg_hubspot__contacts as ct on ec.contact_id = ct.contact_id
     left join dim_date as d on cast(e.occurred_at as date) = d.date_day
     cross join window_start as w
+    {% if is_incremental() %}
+    left join {{ this }} as t
+        on t.engagement_key = {{ dbt_utils.generate_surrogate_key(['e.engagement_id', 'ec.contact_id']) }}
+    {% endif %}
     -- One effective-date predicate on date_key, shared with the deactivated
     -- branch below: a source date outside the dim_date spine maps to the
     -- '1900-01-01' sentinel and is reprocessed every run, never
     -- soft-deleted by a predicate mismatch. Future-dated rows are excluded
-    -- (the watermark clamp alone would leave them active).
-    where (
+    -- (the watermark clamp alone would leave them active); the future-date
+    -- exclusion applies to backfills too.
+    where cast(coalesce(d.date_key, '1900-01-01') as date) <= current_date
+        and (
             cast(coalesce(d.date_key, '1900-01-01') as date) >= w.window_start
             or coalesce(d.date_key, '1900-01-01') = '1900-01-01'
+            {% if is_incremental() %}
+            or t.engagement_key is null
+            {% endif %}
         )
-        and cast(coalesce(d.date_key, '1900-01-01') as date) <= current_date
+
+),
+
+-- Unwindowed source keys: every engagement key present in the source,
+-- regardless of date. The deactivated branch compares against this (not
+-- the windowed current_associations), so a source row whose occurred_at
+-- moved out of the window is not falsely soft-deleted.
+source_keys as (
+
+    select distinct
+        {{ dbt_utils.generate_surrogate_key(['e.engagement_id', 'ec.contact_id']) }} as engagement_key
+    from stg_hubspot__engagements as e
+    left join stg_hubspot__engagement_contacts as ec on e.engagement_id = ec.engagement_id
 
 ),
 
@@ -168,8 +201,13 @@ final as (
 
     {% if is_incremental() %}
     -- Deactivated associations: target rows in the window that are no longer
-    -- in the source (e.g. a contact removed from an engagement). Soft-deleted
-    -- by setting is_active = false; no rows are physically removed.
+    -- in the source (e.g. a contact removed from an engagement). Compared
+    -- against the unwindowed source_keys, not the windowed
+    -- current_associations, so a source row whose occurred_at moved out of
+    -- the window does not falsely soft-delete its target row (it stays
+    -- active with its stale date until the monthly full refresh).
+    -- Soft-deleted by setting is_active = false; no rows are physically
+    -- removed.
     union all
     select
         t.engagement_key,
@@ -184,8 +222,8 @@ final as (
         false as is_active
     from {{ this }} as t
     cross join window_start as w
-    left join current_associations as c on t.engagement_key = c.engagement_key
-    where c.engagement_key is null
+    left join source_keys as sk on t.engagement_key = sk.engagement_key
+    where sk.engagement_key is null
         and (
             cast(t.date_key as date) >= w.window_start
             or t.date_key = '1900-01-01'
