@@ -7,14 +7,22 @@
 --
 -- Sources: core_sleep_sessions, core_exercise_sessions, dim_date
 -- Output: One row per sleep or exercise session
--- Incremental: windowed recompute on started_at. Each incremental run
---          reprocesses a trailing 7-day window: a pre-hook deletes target
---          rows in the window (so sessions superseded by a more robust
---          recording, e.g. STAGES replacing CLASSIC, are removed), then
---          merge re-inserts the recomputed window. The watermark is clamped
---          to the current time so a corrupt future started_at cannot
---          permanently advance it. Rows with a null started_at are
---          reprocessed every run (they fall back to session_date).
+-- Incremental: soft-delete on session_key. Each incremental run reprocesses
+--          a trailing 7-day window (by session_date, the local date the
+--          session starts, so a session and the recording that supersedes
+--          it for the same night stay in the same window). Rows currently
+--          in the source are emitted with is_active = true; target rows in
+--          the window that are no longer in the source are emitted with
+--          is_active = false (a soft delete -- no rows are physically
+--          removed, and no hook runs). The window start is computed once
+--          from the target before any change, so the cutoff cannot shift
+--          mid-run, and the active and deactivated branches use the same
+--          window and the same null/sentinel handling, so they cannot
+--          diverge. The watermark is clamped to the current date so a
+--          corrupt future session_date cannot permanently advance it.
+--          Rows with a null session_date (date_key '1900-01-01') are
+--          reprocessed every run. Downstream queries must filter
+--          is_active = true; the semantic model does so.
 --          Accepted risk: a change to a session older than the 7-day window
 --          is not picked up until the monthly full refresh (see
 --          docs/source/incremental-risk.md).
@@ -25,7 +33,6 @@
     unique_key = 'session_key',
     incremental_strategy = 'merge',
     on_schema_change = 'append_new_columns',
-    pre_hook = "{% if is_incremental() %}delete from {{ this }} where started_at >= (select least(coalesce(max(started_at), current_timestamp), current_timestamp) - interval 7 day from {{ this }}) or started_at is null{% endif %}",
 ) }}
 
 with
@@ -130,7 +137,25 @@ sessions as (
 
 ),
 
-final as (
+-- Window start: the trailing 7-day window, computed once from the target
+-- before any change. On a full refresh the window is unbounded.
+window_start as (
+
+    {% if is_incremental() %}
+    select
+        least(
+            coalesce(max(cast(date_key as date)), current_date),
+            current_date
+        ) - interval 7 day as window_start
+    from {{ this }}
+    {% else %}
+    select cast('1900-01-01' as date) as window_start
+    {% endif %}
+
+),
+
+-- Current sessions: source rows in the window, active
+current_sessions as (
 
     select
         {{ dbt_utils.generate_surrogate_key(['s.session_kind', 's.session_id']) }} as session_key,
@@ -149,15 +174,52 @@ final as (
         s.distance_meters,
         s.pace_seconds_per_meter,
         s.step_count,
-        s.provider
+        s.provider,
+        true as is_active
     from sessions as s
     left join dim_date as d on s.session_date = d.date_day
+    cross join window_start as w
+    where s.session_date >= w.window_start
+        or s.session_date is null
+
+),
+
+final as (
+
+    select * from current_sessions
+
     {% if is_incremental() %}
-    -- Reprocess a trailing 7-day window so late corrections and superseded
-    -- sessions are picked up; null started_at rows fall back to session_date
-    -- and are reprocessed every run.
-    where coalesce(s.started_at, cast(s.session_date as timestamp))
-        >= (select least(coalesce(max(started_at), current_timestamp), current_timestamp) - interval 7 day from {{ this }})
+    -- Deactivated sessions: target rows in the window that are no longer in
+    -- the source (e.g. superseded by a more robust recording). Soft-deleted
+    -- by setting is_active = false; no rows are physically removed.
+    union all
+    select
+        t.session_key,
+        t.date_key,
+        t.session_kind,
+        t.session_id,
+        t.sleep_type,
+        t.started_at,
+        t.ended_at,
+        t.duration_minutes,
+        t.asleep_minutes,
+        t.exercise_type,
+        t.activity_name,
+        t.active_duration_minutes,
+        t.calories_kcal,
+        t.distance_meters,
+        t.pace_seconds_per_meter,
+        t.step_count,
+        t.provider,
+        false as is_active
+    from {{ this }} as t
+    cross join window_start as w
+    left join current_sessions as c on t.session_key = c.session_key
+    where c.session_key is null
+        and (
+            cast(t.date_key as date) >= w.window_start
+            or t.date_key = '1900-01-01'
+        )
     {% endif %}
 
 )
