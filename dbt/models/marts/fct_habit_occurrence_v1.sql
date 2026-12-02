@@ -6,7 +6,17 @@
 --
 -- Sources: int_habits (occurrences), dim_habit (goal rules), dim_date (keys)
 -- Output: One row per habit occurrence
+-- Incremental: merge on habit_occurrence_key; new and changed occurrences
+--          are picked up by habit_date (a full refresh catches late
+--          corrections to older occurrences).
 -- ============================================================================
+
+{{ config(
+    materialized = 'incremental',
+    unique_key = 'habit_occurrence_key',
+    incremental_strategy = 'merge',
+    on_schema_change = 'append_new_columns',
+) }}
 
 with
 -- Import CTEs: one per upstream model, selected as-is
@@ -64,6 +74,9 @@ final as (
     from int_habits as h
     left join dim_habit as g on h.habit = g.habit_key
     left join dim_date as d on h.habit_date = d.date_day
+    {% if is_incremental() %}
+    where h.habit_date >= (select max(cast(date_key as date)) from {{ this }})
+    {% endif %}
 
 )
 

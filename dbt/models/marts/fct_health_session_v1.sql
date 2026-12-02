@@ -7,7 +7,17 @@
 --
 -- Sources: core_sleep_sessions, core_exercise_sessions, dim_date
 -- Output: One row per sleep or exercise session
+-- Incremental: merge on session_key; new and changed sessions are picked
+--          up by started_at (a full refresh catches late corrections to
+--          older sessions).
 -- ============================================================================
+
+{{ config(
+    materialized = 'incremental',
+    unique_key = 'session_key',
+    incremental_strategy = 'merge',
+    on_schema_change = 'append_new_columns',
+) }}
 
 with
 -- Import CTEs: one per upstream model, selected as-is
@@ -133,6 +143,9 @@ final as (
         s.provider
     from sessions as s
     left join dim_date as d on s.session_date = d.date_day
+    {% if is_incremental() %}
+    where s.started_at >= (select max(started_at) from {{ this }})
+    {% endif %}
 
 )
 

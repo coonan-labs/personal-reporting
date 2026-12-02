@@ -7,7 +7,17 @@
 -- Sources: stg_hubspot__engagements, stg_hubspot__engagement_contacts,
 --          stg_hubspot__contacts, dim_date
 -- Output: One row per engagement-contact association
+-- Incremental: merge on engagement_key; new and changed engagements are
+--          picked up by occurred_at (a full refresh catches late updates
+--          to older engagements).
 -- ============================================================================
+
+{{ config(
+    materialized = 'incremental',
+    unique_key = 'engagement_key',
+    incremental_strategy = 'merge',
+    on_schema_change = 'append_new_columns',
+) }}
 
 with
 -- Import CTEs: one per upstream model, selected as-is
@@ -89,6 +99,9 @@ final as (
     left join engagement_contact_counts as cc on e.engagement_id = cc.engagement_id
     left join stg_hubspot__contacts as ct on ec.contact_id = ct.contact_id
     left join dim_date as d on cast(e.occurred_at as date) = d.date_day
+    {% if is_incremental() %}
+    where cast(e.occurred_at as date) >= (select max(cast(date_key as date)) from {{ this }})
+    {% endif %}
 
 )
 
