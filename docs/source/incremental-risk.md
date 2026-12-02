@@ -9,7 +9,10 @@ how long it can last.
 
 Each model carries an `is_active` boolean (a soft-delete / deactivate flag).
 Each incremental run reprocesses a trailing **7-day window** in a single SQL
-statement, with no hook and no physical delete:
+statement, with no hook and no physical delete (`fct_health_session_v1` uses
+8 days: 7 plus a 1-day lookback, because the overlap dedup in
+`core_sleep_sessions` is on `started_at` intervals, so a session pair
+straddling midnight can fall in different `session_date` values):
 
 - Rows currently in the source, in the window, are emitted with
   `is_active = true`.
@@ -19,11 +22,55 @@ statement, with no hook and no physical delete:
 - The model `merge`s the result back in (upsert on the surrogate key).
 
 The window start is computed once from the target before any change, so the
-cutoff cannot shift mid-run. The active and deactivated branches use the same
-window and the same null/sentinel handling, so they cannot diverge. The
-watermark is clamped to the current date, so a corrupt future event date
-cannot permanently advance it and silently stop ingestion. Rows with a null
-event timestamp (date_key `1900-01-01`) are reprocessed on every run.
+cutoff cannot shift mid-run. Both the active and deactivated branches filter
+on the same effective `date_key` (`coalesce(d.date_key, '1900-01-01')`), so
+they cannot diverge for source dates outside the `dim_date` spine (which map
+to the `1900-01-01` sentinel and are reprocessed every run). The watermark is
+clamped to the current date, so a corrupt future event date cannot permanently
+advance it, and future-dated rows are excluded from the active branch. An
+empty target yields an unbounded window (the coalesce default is
+`1900-01-01`), so a truncated or reset table reloads all history.
+
+## Rollout: migrating pre-existing tables
+
+These marts were plain tables before going incremental, so the first
+incremental run meets tables with no `is_active` column. Two things make
+that safe:
+
+- **Migration branch.** Each model also emits target rows predating the
+  column (`is_active is null`) outside the window as active, so a rollout
+  without a full refresh does not silently drop history from metrics. After
+  the first incremental run there are no NULLs left and the branch is a
+  no-op. One subtlety: `on_schema_change` adds the column *after* the model
+  SQL runs, so the branch cannot reference `t.is_active` when the column
+  does not exist yet (DuckDB raises a binder error). Which `WHERE` clause
+  to use is therefore decided at compile time from the target's actual
+  columns (`adapter.get_columns_in_relation`): when the column is missing,
+  all pre-existing rows outside the window are migrated; when it exists,
+  only the NULL rows are.
+- **No `not_null` constraint on `is_active`.** DuckDB cannot `ADD` a `NOT
+  NULL` column to a non-empty table (verified: `ConstraintException`), so a
+  `not_null` constraint would make the rollout `ALTER` fail before the
+  migration branch could run. The column is therefore nullable in the
+  contract, and a `not_null` **data test** on `is_active` is the enforcement
+  instead -- it fails the build loudly if any NULLs remain after a run.
+
+A one-time full refresh on rollout is still the cleanest path (it rebuilds
+the tables with `is_active` populated for every row), via the
+`manual-load-transform` workflow (`force_full_refresh`). The migration branch
+exists so that if a scheduled incremental run lands first, history is
+preserved rather than silently dropped.
+
+## Why `append_new_columns`
+
+`on_schema_change = 'append_new_columns'` is set because dbt 2.x rejects
+incremental models with enforced contracts when `on_schema_change` is the
+default `ignore` (error dbt1005). `append_new_columns` is the conservative
+choice: it only adds new columns. `sync_all_columns` would also be correct --
+it aligns the target to the contract (adds new columns, drops columns no
+longer modelled, fixes types) and would not drop a column the contract still
+defines -- but no renames or removals are expected here, so the least
+destructive option is used.
 
 Downstream queries must filter `is_active = true`. The semantic-layer metrics
 on `fct_habit_occurrence_v1` and `fct_engagement_v1` do so in their
@@ -74,5 +121,12 @@ workflow (`force_full_refresh`) instead of waiting for the monthly run.
 
 `tests/unit/dbt/test_incremental_parity.py` covers this behaviour on the mock
 target: full-refresh vs incremental parity (active counts and row hashes), a
-superseded session being soft-deleted, and an incremental run on an empty
-target loading every row.
+superseded session being soft-deleted, an incremental run on existing-but-empty
+fact tables loading every row, and a rollout migration (pre-existing tables
+without `is_active`) leaving no NULLs and matching a full refresh.
+
+The tests are marked `dbt` and excluded from the default `mise run test`
+task, because they run dbt builds and are slow. They run explicitly in
+`test-transforms.yml`. Each test runs in an isolated copy of the dbt project
+(a tmp dir), so it never touches the shared `dbt/dbt.duckdb` or the
+checked-in fixtures.

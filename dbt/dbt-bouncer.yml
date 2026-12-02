@@ -85,11 +85,24 @@ manifest_checks:
       on their grain.
     materialization: table
     required_constraint_types: [primary_key]
+  - name: check_model_has_constraints
+    description:
+      Incremental models must define model-level primary_key constraints
+      on their grain (same bar as tables, now that the event facts are
+      incremental).
+    materialization: incremental
+    required_constraint_types: [primary_key]
   - name: check_model_has_contracts_enforced
     description:
       Table models must build with an enforced contract guarding their
       output schema.
     materialization: table
+  - name: check_model_has_contracts_enforced
+    description:
+      Incremental models must build with an enforced contract guarding
+      their output schema (same bar as tables, now that the event facts
+      are incremental).
+    materialization: incremental
   - name: check_model_property_file_name
     description: Model property files must follow the _*.yml naming convention.
     file_name_pattern: ^_.*__properties\.yml$

@@ -8,23 +8,34 @@
 -- Sources: core_sleep_sessions, core_exercise_sessions, dim_date
 -- Output: One row per sleep or exercise session
 -- Incremental: soft-delete on session_key. Each incremental run reprocesses
---          a trailing 7-day window (by session_date, the local date the
---          session starts, so a session and the recording that supersedes
---          it for the same night stay in the same window). Rows currently
---          in the source are emitted with is_active = true; target rows in
---          the window that are no longer in the source are emitted with
---          is_active = false (a soft delete -- no rows are physically
---          removed, and no hook runs). The window start is computed once
---          from the target before any change, so the cutoff cannot shift
---          mid-run, and the active and deactivated branches use the same
---          window and the same null/sentinel handling, so they cannot
---          diverge. The watermark is clamped to the current date so a
---          corrupt future session_date cannot permanently advance it.
---          Rows with a null session_date (date_key '1900-01-01') are
---          reprocessed every run. Downstream queries must filter
---          is_active = true; the semantic model does so.
---          Accepted risk: a change to a session older than the 7-day window
---          is not picked up until the monthly full refresh (see
+--          a trailing 8-day window (7 days plus a 1-day lookback: the overlap
+--          dedup in core_sleep_sessions is on started_at intervals, so a
+--          session pair straddling midnight can fall in different
+--          session_date values, and the extra day keeps both in the window).
+--          The window is by session_date, the local date the session starts,
+--          so a session and the recording that supersedes it for the same
+--          night stay in the same window. Rows currently in the source are
+--          emitted with is_active = true; target rows in the window that are
+--          no longer in the source are emitted with is_active = false (a
+--          soft delete -- no rows are physically removed, and no hook runs).
+--          The window start is computed once from the target before any
+--          change, so the cutoff cannot shift mid-run. Both the active and
+--          deactivated branches filter on the same effective date_key
+--          (coalesce(d.date_key, '1900-01-01')), so they cannot diverge for
+--          dates outside the dim_date spine. An empty target yields an
+--          unbounded window (the coalesce default is '1900-01-01'), so a
+--          truncated or reset table reloads all history. Rows predating the
+--          is_active column (is_active is null) outside the window are
+--          migrated to active, so a rollout without a full refresh does not
+--          silently drop history from metrics; a not_null data test on
+--          is_active fails loudly if any NULLs remain. The watermark is
+--          clamped to the current date so a corrupt future session_date
+--          cannot permanently advance it, and future-dated rows are excluded
+--          from the active branch. Rows with a null session_date (date_key
+--          '1900-01-01') are reprocessed every run. Downstream queries must
+--          filter is_active = true; the semantic model does so.
+--          Accepted risk: a change to a session older than the window is not
+--          picked up until the monthly full refresh (see
 --          docs/source/incremental-risk.md).
 -- ============================================================================
 
@@ -137,16 +148,20 @@ sessions as (
 
 ),
 
--- Window start: the trailing 7-day window, computed once from the target
--- before any change. On a full refresh the window is unbounded.
+-- Window start: the trailing window, computed once from the target before
+-- any change. On a full refresh the window is unbounded. An empty target
+-- yields an unbounded window too: the coalesce default is '1900-01-01', so
+-- max() being null (no rows) does not shrink the window to the last 7 days.
+-- The 8-day span is 7 days plus a 1-day lookback for session pairs that
+-- straddle midnight (see the header comment).
 window_start as (
 
     {% if is_incremental() %}
     select
         least(
-            coalesce(max(cast(date_key as date)), current_date),
+            coalesce(max(cast(date_key as date)), cast('1900-01-01' as date)),
             current_date
-        ) - interval 7 day as window_start
+        ) - interval 8 day as window_start
     from {{ this }}
     {% else %}
     select cast('1900-01-01' as date) as window_start
@@ -179,8 +194,16 @@ current_sessions as (
     from sessions as s
     left join dim_date as d on s.session_date = d.date_day
     cross join window_start as w
-    where s.session_date >= w.window_start
-        or s.session_date is null
+    -- One effective-date predicate on date_key, shared with the deactivated
+    -- branch below: a source date outside the dim_date spine maps to the
+    -- '1900-01-01' sentinel and is reprocessed every run, never
+    -- soft-deleted by a predicate mismatch. Future-dated rows are excluded
+    -- (the watermark clamp alone would leave them active).
+    where (
+            cast(coalesce(d.date_key, '1900-01-01') as date) >= w.window_start
+            or coalesce(d.date_key, '1900-01-01') = '1900-01-01'
+        )
+        and cast(coalesce(d.date_key, '1900-01-01') as date) <= current_date
 
 ),
 
@@ -220,6 +243,48 @@ final as (
             cast(t.date_key as date) >= w.window_start
             or t.date_key = '1900-01-01'
         )
+    -- Migration: rows predating the is_active column outside the window are
+    -- activated, so a rollout without a full refresh does not silently drop
+    -- history from metrics. Disjoint from the deactivated branch above
+    -- (inside the window) and from the active branch (in the source), so no
+    -- key is emitted twice. After the first incremental run there are no
+    -- NULLs left and this branch is a no-op. A not_null data test on
+    -- is_active fails loudly if any NULLs remain.
+    -- The column is added by on_schema_change AFTER this SQL runs, so the
+    -- branch cannot reference t.is_active when the column does not exist
+    -- yet: which WHERE clause to use is decided at compile time from the
+    -- target's actual columns.
+    union all
+    select
+        t.session_key,
+        t.date_key,
+        t.session_kind,
+        t.session_id,
+        t.sleep_type,
+        t.started_at,
+        t.ended_at,
+        t.duration_minutes,
+        t.asleep_minutes,
+        t.exercise_type,
+        t.activity_name,
+        t.active_duration_minutes,
+        t.calories_kcal,
+        t.distance_meters,
+        t.pace_seconds_per_meter,
+        t.step_count,
+        t.provider,
+        true as is_active
+    from {{ this }} as t
+    cross join window_start as w
+    {% set target_cols = adapter.get_columns_in_relation(this) | map(attribute='name') | list %}
+    {% if 'is_active' not in target_cols %}
+    where cast(t.date_key as date) < w.window_start
+        and t.date_key <> '1900-01-01'
+    {% else %}
+    where t.is_active is null
+        and cast(t.date_key as date) < w.window_start
+        and t.date_key <> '1900-01-01'
+    {% endif %}
     {% endif %}
 
 )

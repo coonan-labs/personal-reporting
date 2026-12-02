@@ -323,8 +323,11 @@ models:
           occurrence was reclassified or removed (soft delete); downstream
           queries must filter is_active = true.
         data_type: boolean
-        constraints:
-          - type: not_null
+        # No not_null constraint: DuckDB cannot ADD a NOT NULL column to a
+        # non-empty table, so the rollout ALTER would fail before the
+        # migration branch could fill the column. The not_null data test
+        # below is the enforcement instead.
+        data_tests: [not_null]
   - name: fct_engagement
     description: >
       Relationship-maintenance bridge fact, one row per engagement-contact
@@ -434,8 +437,11 @@ models:
           contact was removed from the engagement (soft delete); downstream
           queries must filter is_active = true.
         data_type: boolean
-        constraints:
-          - type: not_null
+        # No not_null constraint: DuckDB cannot ADD a NOT NULL column to a
+        # non-empty table, so the rollout ALTER would fail before the
+        # migration branch could fill the column. The not_null data test
+        # below is the enforcement instead.
+        data_tests: [not_null]
   - name: fct_health_session
     description: >
       Health session fact, one row per sleep or exercise session disambiguated
@@ -522,8 +528,11 @@ models:
           session was superseded by a more robust recording (soft delete);
           downstream queries must filter is_active = true.
         data_type: boolean
-        constraints:
-          - type: not_null
+        # No not_null constraint: DuckDB cannot ADD a NOT NULL column to a
+        # non-empty table, so the rollout ALTER would fail before the
+        # migration branch could fill the column. The not_null data test
+        # below is the enforcement instead.
+        data_tests: [not_null]
   - name: fct_health_data_gaps
     description: >
       Health data gaps fact, one row per calendar date in the observed window

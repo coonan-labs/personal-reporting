@@ -30,7 +30,7 @@ run = "uv sync"
 
 [tasks.test]
 description = "Run offline Python unit tests"
-run = "uv run pytest tests/unit --log-cli-level=INFO --cov --cov-append --cov-report=xml --junitxml=test-results-local.xml -v -s"
+run = "uv run pytest tests/unit -m \"not dbt\" --log-cli-level=INFO --cov --cov-append --cov-report=xml --junitxml=test-results-local.xml -v -s"
 
 [tasks.test-live]
 description = "Run opt-in live API integration tests (uses source API credentials)"

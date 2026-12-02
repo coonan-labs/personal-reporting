@@ -17,13 +17,21 @@
 --          is fully recomputed, all its association rows are re-derived with
 --          the current associate_count and engagement_kind, not just the new
 --          row. The window start is computed once from the target before any
---          change, so the cutoff cannot shift mid-run, and the active and
---          deactivated branches use the same window and the same
---          null/sentinel handling, so they cannot diverge. The watermark is
+--          change, so the cutoff cannot shift mid-run. Both the active and
+--          deactivated branches filter on the same effective date_key
+--          (coalesce(d.date_key, '1900-01-01')), so they cannot diverge for
+--          dates outside the dim_date spine. An empty target yields an
+--          unbounded window (the coalesce default is '1900-01-01'), so a
+--          truncated or reset table reloads all history. Rows predating the
+--          is_active column (is_active is null) outside the window are
+--          migrated to active, so a rollout without a full refresh does not
+--          silently drop history from metrics; a not_null data test on
+--          is_active fails loudly if any NULLs remain. The watermark is
 --          max(date_key), which is the occurred_at date (the '1900-01-01'
 --          sentinel is a minimum, so it cannot skew max()), clamped to the
 --          current date so a corrupt future occurred_at cannot permanently
---          advance it. Rows with a null occurred_at (date_key '1900-01-01')
+--          advance it, and future-dated rows are excluded from the active
+--          branch. Rows with a null occurred_at (date_key '1900-01-01')
 --          are reprocessed every run. Downstream queries must filter
 --          is_active = true; the semantic model does so.
 --          Accepted risk: an association change to an engagement older than
@@ -90,13 +98,16 @@ engagement_contact_counts as (
 ),
 
 -- Window start: the trailing 7-day window, computed once from the target
--- before any change. On a full refresh the window is unbounded.
+-- before any change. On a full refresh the window is unbounded. An empty
+-- target yields an unbounded window too: the coalesce default is
+-- '1900-01-01', so max() being null (no rows) does not shrink the window
+-- to the last 7 days.
 window_start as (
 
     {% if is_incremental() %}
     select
         least(
-            coalesce(max(cast(date_key as date)), current_date),
+            coalesce(max(cast(date_key as date)), cast('1900-01-01' as date)),
             current_date
         ) - interval 7 day as window_start
     from {{ this }}
@@ -138,8 +149,16 @@ current_associations as (
     left join stg_hubspot__contacts as ct on ec.contact_id = ct.contact_id
     left join dim_date as d on cast(e.occurred_at as date) = d.date_day
     cross join window_start as w
-    where cast(e.occurred_at as date) >= w.window_start
-        or e.occurred_at is null
+    -- One effective-date predicate on date_key, shared with the deactivated
+    -- branch below: a source date outside the dim_date spine maps to the
+    -- '1900-01-01' sentinel and is reprocessed every run, never
+    -- soft-deleted by a predicate mismatch. Future-dated rows are excluded
+    -- (the watermark clamp alone would leave them active).
+    where (
+            cast(coalesce(d.date_key, '1900-01-01') as date) >= w.window_start
+            or coalesce(d.date_key, '1900-01-01') = '1900-01-01'
+        )
+        and cast(coalesce(d.date_key, '1900-01-01') as date) <= current_date
 
 ),
 
@@ -171,6 +190,40 @@ final as (
             cast(t.date_key as date) >= w.window_start
             or t.date_key = '1900-01-01'
         )
+    -- Migration: rows predating the is_active column outside the window are
+    -- activated, so a rollout without a full refresh does not silently drop
+    -- history from metrics. Disjoint from the deactivated branch above
+    -- (inside the window) and from the active branch (in the source), so no
+    -- key is emitted twice. After the first incremental run there are no
+    -- NULLs left and this branch is a no-op. A not_null data test on
+    -- is_active fails loudly if any NULLs remain.
+    -- The column is added by on_schema_change AFTER this SQL runs, so the
+    -- branch cannot reference t.is_active when the column does not exist
+    -- yet: which WHERE clause to use is decided at compile time from the
+    -- target's actual columns.
+    union all
+    select
+        t.engagement_key,
+        t.date_key,
+        t.person_key,
+        t.group_key,
+        t.engagement_id,
+        t.engagement_type,
+        t.is_synchronous,
+        t.associate_count,
+        t.engagement_kind,
+        true as is_active
+    from {{ this }} as t
+    cross join window_start as w
+    {% set target_cols = adapter.get_columns_in_relation(this) | map(attribute='name') | list %}
+    {% if 'is_active' not in target_cols %}
+    where cast(t.date_key as date) < w.window_start
+        and t.date_key <> '1900-01-01'
+    {% else %}
+    where t.is_active is null
+        and cast(t.date_key as date) < w.window_start
+        and t.date_key <> '1900-01-01'
+    {% endif %}
     {% endif %}
 
 )
