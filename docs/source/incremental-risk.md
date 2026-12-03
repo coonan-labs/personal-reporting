@@ -49,18 +49,19 @@ retroactive key change deactivates regardless of date -- do not "restore" a
 window filter there. Out-of-spine source dates map to the `1900-01-01`
 sentinel and are reprocessed every run, so the branches cannot diverge for
 them. The watermark is clamped to the current date, so a corrupt future
-event date cannot permanently advance it. Future-dated rows **within** the
-`dim_date` spine are excluded from the active branch -- this is an
-intentional behaviour choice, not just corruption defence: the facts count
-events that have happened, so a HubSpot meeting scheduled for next week
-does not count in `met_1to1` / `met_group` until it has happened. Dates
-beyond the spine (before 2016 or after 2030) map to the `1900-01-01`
-sentinel and are reprocessed every run, so they are not excluded -- a
-pre-existing consequence of the sentinel, not a separate filter. A
-future-dated row already present in the target stays active (the active
-branch excludes it, but nothing deactivates a row whose key is still in
-the source). An empty target yields an unbounded window (the coalesce
-default is `1900-01-01`), so a truncated or reset table reloads all history.
+event date cannot permanently advance it. Future-dated rows are excluded
+from the active branch -- this is an intentional behaviour choice, not
+just corruption defence: the facts count events that have happened, so a
+HubSpot meeting scheduled for next week does not count in `met_1to1` /
+`met_group` until it has happened. The exclusion applies on both the
+`date_key` and the raw event date: a date beyond the spine (before 2016
+or after 2030) maps to the `1900-01-01` sentinel, which would otherwise
+pass the `date_key` filter and be counted while an in-spine future row
+is not. A future-dated row already present in the target is migrated to
+inactive on rollout (see below) and stays inactive until its date
+arrives, when the active branch reactivates it. An empty target yields
+an unbounded window (the coalesce default is `1900-01-01`), so a
+truncated or reset table reloads all history.
 
 ## Rollout: migrating pre-existing tables
 
@@ -70,12 +71,14 @@ that safe:
 
 - **Migration branch.** Each model also emits target rows predating the
   column (`is_active is null`) outside the window as active, so a rollout
-  without a full refresh does not silently drop history from metrics. That
-  includes future-dated rows (`date_key > current_date`): the active branch
-  excludes them and the deactivated branch only touches keys absent from
-  the source, so without the future arm a pre-existing future row would be
-  selected by no branch and keep `is_active` NULL, failing the `not_null`
-  data test. After the first incremental run there are no NULLs left and
+  without a full refresh does not silently drop history from metrics.
+  Future-dated rows (`date_key > current_date`) are the exception: they
+  are migrated to inactive, not active, because the active branch excludes
+  future rows -- activating them would count an event dated before this PR
+  ships but not one dated after it. The active branch excludes them and
+  the deactivated branch only touches keys absent from the source, so
+  without the future arm a pre-existing future row would be selected by no
+  branch and keep `is_active` NULL, failing the `not_null` data test. After the first incremental run there are no NULLs left and
   the branch is a no-op. Only rows still in the source are migrated: a
   pre-existing row whose key is absent from the source is handled by the
   (unwindowed) deactivated branch instead, so no key is emitted twice. One
@@ -192,13 +195,17 @@ superseded session being soft-deleted (in-window and for an old night), an
 incremental run on existing-but-empty fact tables loading every row, a
 rollout migration (pre-existing tables without `is_active`) leaving no NULLs
 and matching a full refresh, a rollout migration of a pre-existing
-future-dated row (migrated to active, not left NULL), a backfilled old
-session being loaded by an incremental run, a source row whose event date
-moves out of the window staying active (not falsely soft-deleted), a
-soft-deleted session that returns to the source being reactivated, a contact
-swapped on an old engagement deactivating the old association, and a habit
-reclassified (met_group to met_1to1) on an old engagement deactivating the
-old occurrence.
+future-dated row (migrated to inactive, not left NULL, and reactivated on
+the next build once its date arrives), a brand-new future event not being
+loaded (both in-spine and out-of-spine, closing the sentinel loophole), an
+in-window value change on an existing key updating the measure without
+duplicating the row, a backfilled old session being loaded by an
+incremental run, a source row whose event date moves out of the window
+staying active (not falsely soft-deleted), a soft-deleted session that
+returns to the source being reactivated, a contact swapped on an old
+engagement deactivating the old association, and a habit reclassified
+(met_group to met_1to1) on an old engagement deactivating the old
+occurrence.
 
 The tests are marked `dbt` and excluded from the default `mise run test`
 task, because they run dbt builds and are slow. They run explicitly in

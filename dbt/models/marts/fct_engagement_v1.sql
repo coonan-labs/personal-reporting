@@ -41,17 +41,21 @@
 --          unbounded window (the coalesce default is '1900-01-01'), so a
 --          truncated or reset table reloads all history. Rows predating the
 --          is_active column (is_active is null) outside the window are
---          migrated to active, so a rollout without a full refresh does not
---          silently drop history from metrics; a not_null data test on
---          is_active fails loudly if any NULLs remain. The watermark is
---          max(date_key), which is the occurred_at date (the '1900-01-01'
---          sentinel is a minimum, so it cannot skew max()), clamped to the
---          current date so a corrupt future occurred_at cannot permanently
---          advance it, and future-dated rows within the dim_date spine are
---          excluded from the active branch (dates beyond the spine map to
---          the '1900-01-01' sentinel and are reprocessed). Rows with a null
---          occurred_at (date_key '1900-01-01')
---          are reprocessed every run. Downstream queries must filter
+--          migrated, so a rollout without a full refresh does not silently
+--          drop history from metrics; a not_null data test on is_active
+--          fails loudly if any NULLs remain. Rows outside the window are
+--          migrated to active, EXCEPT future-dated rows, which are migrated
+--          to inactive: the facts count events that have happened, so a
+--          future row is inactive until its date arrives, when the active
+--          branch reactivates it. The watermark is max(date_key), which is
+--          the occurred_at date (the '1900-01-01' sentinel is a minimum, so
+--          it cannot skew max()), clamped to the current date so a corrupt
+--          future occurred_at cannot permanently advance it, and
+--          future-dated rows are excluded from the active branch on both
+--          the date_key and the raw occurred_at (dates beyond the spine map
+--          to the '1900-01-01' sentinel, which would otherwise pass the
+--          date_key filter). Rows with a null occurred_at (date_key
+--          '1900-01-01') are reprocessed every run. Downstream queries must filter
 --          is_active = true; the semantic model does so.
 --          Accepted risk: an association change to an engagement older than
 --          the 7-day window is not picked up until the monthly full refresh
@@ -192,7 +196,12 @@ current_associations as (
     -- unwindowed), so the two cannot diverge by a predicate mismatch.
     -- Future-dated rows are excluded (the watermark clamp alone would leave
     -- them active); the future-date exclusion applies to backfills too.
+    -- A date beyond the spine maps to the sentinel, which would pass the
+    -- date_key filter above, so future rows are also excluded on the raw
+    -- occurred_at; NULL occurred_at stays included (reprocessed via the
+    -- sentinel, as before).
     where cast(coalesce(d.date_key, '1900-01-01') as date) <= current_date
+        and (e.occurred_at is null or cast(e.occurred_at as date) <= current_date)
         and (
             cast(coalesce(d.date_key, '1900-01-01') as date) >= w.window_start
             or coalesce(d.date_key, '1900-01-01') = '1900-01-01'
@@ -252,13 +261,16 @@ final as (
     where sk.engagement_key is null
     -- Migration: rows predating the is_active column outside the window are
     -- activated, so a rollout without a full refresh does not silently drop
-    -- history from metrics. That includes future-dated rows (date_key >
-    -- current_date): the active branch excludes them and the deactivated
-    -- branch only touches keys absent from the source, so without the
-    -- future arm a pre-existing future row would be selected by no branch
-    -- and keep is_active NULL, failing the not_null data test. Disjoint
-    -- from the deactivated branch above (which takes every key absent from
-    -- the source, regardless of date) and from the active branch (in the
+    -- history from metrics. Future-dated rows (date_key > current_date)
+    -- are migrated to INACTIVE, not active: the active branch excludes
+    -- future rows, so activating them here would count a meeting scheduled
+    -- before this PR ships but not one scheduled after it. A deactivated
+    -- future row reactivates automatically when its date arrives, via the
+    -- active branch's is_active = false predicate. Without the future arm
+    -- a pre-existing future row would be selected by no branch and keep
+    -- is_active NULL, failing the not_null data test. Disjoint from the
+    -- deactivated branch above (which takes every key absent from the
+    -- source, regardless of date) and from the active branch (in the
     -- source, in-window), so no key is emitted twice: only rows still in
     -- the source are migrated (sk is not null). After the first
     -- incremental run there are no NULLs left and this branch is a no-op.
@@ -278,7 +290,10 @@ final as (
         t.is_synchronous,
         t.associate_count,
         t.engagement_kind,
-        true as is_active
+        case
+            when cast(t.date_key as date) > current_date then false
+            else true
+        end as is_active
     from {{ this }} as t
     cross join window_start as w
     left join source_keys as sk on t.engagement_key = sk.engagement_key

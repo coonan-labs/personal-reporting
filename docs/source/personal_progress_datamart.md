@@ -288,6 +288,12 @@ it, soft-deleted rows (superseded, reclassified, or removed from the
 source) would be counted. The semantic-layer metrics already apply the
 filter.
 
+Future-dated rows are not counted: the facts count events that have
+happened, so a HubSpot meeting scheduled for next week is inactive until
+its date arrives, when it reactivates automatically. This applies to
+brand-new future rows and to pre-existing future rows migrated on rollout
+alike.
+
 | Theme | Metric | Computed from |
 |---|---|---|
 | Habit completion | completion_rate = `sum(is_complete) / count(*)` per habit per week/month/year, `where is_active` | `fct_habit_occurrence` + `dim_date` |

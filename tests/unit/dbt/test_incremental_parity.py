@@ -674,6 +674,14 @@ def test_rollout_migrates_future_dated_row(dbt_exe: str, dbt_project: Path) -> N
     rows, the deactivated branch only touches keys absent from the source
     -- and kept is_active NULL, failing the not_null data test. The
     migration predicate now also covers date_key > current_date.
+
+    Regression for rev-7: the migration must deactivate the future row,
+    not activate it. Activating it would count a meeting scheduled before
+    this PR ships but not one scheduled after it (new future rows are
+    excluded by the active branch). The row reactivates on the next build
+    once its date arrives -- here the source date is in the past (the
+    future date_key was seeded on the target only), so a second build
+    reactivates it.
     """
     duckdb_path = _duckdb_path(dbt_project)
     _full_refresh_build(dbt_exe, dbt_project)
@@ -701,13 +709,144 @@ def test_rollout_migrates_future_dated_row(dbt_exe: str, dbt_project: Path) -> N
         "select count(*) from reporting_dev.fct_engagement_v1 where is_active is null",
     )
     assert nulls == [(0,)], "future-dated row must be migrated, not left NULL"
+    assert _active_count(duckdb_path, "fct_engagement_v1") == baseline_count - 1
+    future_active = _query(
+        duckdb_path,
+        "select is_active from reporting_dev.fct_engagement_v1 "
+        f"where engagement_id = '{engagement_id}'",
+    )
+    assert future_active == [(False,)], "future-dated row must be inactive, not counted"
+
+    # The source date for this engagement is in the past, so the next
+    # incremental build reactivates it (the active branch's is_active =
+    # false predicate) and restores the baseline count.
+    result = _run_dbt(dbt_exe, dbt_project, ["build"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     assert _active_count(duckdb_path, "fct_engagement_v1") == baseline_count
     future_active = _query(
         duckdb_path,
         "select is_active from reporting_dev.fct_engagement_v1 "
         f"where engagement_id = '{engagement_id}'",
     )
-    assert future_active == [(True,)], "future-dated row must be active, not lost"
+    assert future_active == [(True,)], "future-dated row must reactivate once its date arrives"
+
+
+def test_new_future_events_are_not_loaded(dbt_exe: str, dbt_project: Path) -> None:
+    """A brand-new future event is not loaded, in-spine or out-of-spine.
+
+    Regression for rev-7 #1: the active branch excludes future rows, so a
+    source row dated after today must not be counted. The out-of-spine
+    case (2031, beyond the dim_date spine) used to slip through: its
+    date_key maps to the '1900-01-01' sentinel, which passes the date_key
+    future filter and the sentinel clause, so it was counted while an
+    in-spine future row (2029) was not. The raw event-date filter closes
+    that loophole.
+    """
+    duckdb_path = _duckdb_path(dbt_project)
+    _full_refresh_build(dbt_exe, dbt_project)
+    baseline_count = _active_count(duckdb_path, "fct_health_session_v1")
+
+    # A session dated tomorrow (in-spine future) and one dated 2031-06-15
+    # (out-of-spine future, maps to the sentinel).
+    fixture = _sleep_fixture(dbt_project)
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    tmpl = next(r for r in rows if "gap-fixture-20250218" in r["name"])
+    tomorrow = _today_utc() + timedelta(days=1)
+    tomorrow_str = tomorrow.strftime("%Y%m%d")
+    future = _sleep_row(
+        tmpl,
+        f"test-future-{tomorrow_str}",
+        "STAGES",
+        f"{tomorrow.isoformat()}T22:00:00+00:00",
+        f"{(tomorrow + timedelta(days=1)).isoformat()}T06:00:00+00:00",
+        "450",
+    )
+    far_future = _sleep_row(
+        tmpl,
+        "test-future-20310615",
+        "STAGES",
+        "2031-06-15T22:00:00+00:00",
+        "2031-06-16T06:00:00+00:00",
+        "450",
+    )
+    rows.extend([future, far_future])
+    with fixture.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count
+    for suffix in (f"test-future-{tomorrow_str}", "test-future-20310615"):
+        present = _query(
+            duckdb_path,
+            "select count(*) from reporting_dev.fct_health_session_v1 "
+            f"where session_id like '%{suffix}%'",
+        )
+        assert present == [(0,)], f"future session {suffix} must not be loaded"
+
+
+def test_in_window_same_key_update(dbt_exe: str, dbt_project: Path) -> None:
+    """An in-window value change on an existing key updates the measure.
+
+    Regression for rev-7 #4: the core incremental-update path -- a source
+    row already in the target, still in the window, whose measure changes
+    -- must update the target value without duplicating the row.
+    """
+    duckdb_path = _duckdb_path(dbt_project)
+    _full_refresh_build(dbt_exe, dbt_project)
+    baseline_count = _active_count(duckdb_path, "fct_health_session_v1")
+
+    # Add a session dated yesterday (in-window) with 450 minutes asleep.
+    fixture = _sleep_fixture(dbt_project)
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    tmpl = next(r for r in rows if "gap-fixture-20250218" in r["name"])
+    night = _today_utc() - timedelta(days=1)
+    night_str = night.strftime("%Y%m%d")
+    session = _sleep_row(
+        tmpl,
+        f"test-update-{night_str}",
+        "STAGES",
+        f"{night.isoformat()}T22:00:00+00:00",
+        f"{(night + timedelta(days=1)).isoformat()}T06:00:00+00:00",
+        "450",
+    )
+    rows.append(session)
+    with fixture.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
+    before = _query(
+        duckdb_path,
+        "select asleep_minutes from reporting_dev.fct_health_session_v1 "
+        f"where session_id like '%test-update-{night_str}%'",
+    )
+    assert before == [(450,)], "new session must load with 450 minutes asleep"
+
+    # The same session, re-recorded with 480 minutes asleep.
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    for r in rows:
+        if f"test-update-{night_str}" in r["name"]:
+            r["sleep__summary__minutes_asleep"] = "480"
+    with fixture.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
+    after = _query(
+        duckdb_path,
+        "select asleep_minutes from reporting_dev.fct_health_session_v1 "
+        f"where session_id like '%test-update-{night_str}%'",
+    )
+    assert after == [(480,)], "in-window update must change the measure, not duplicate the row"
 
 
 def test_incremental_run_on_empty_target_loads_all_rows(dbt_exe: str, dbt_project: Path) -> None:

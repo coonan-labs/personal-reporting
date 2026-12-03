@@ -7,11 +7,12 @@
 -- Sources: int_habits (occurrences), dim_habit (goal rules), dim_date (keys)
 -- Output: One row per habit occurrence
 -- Incremental: soft-delete on habit_occurrence_key. Each incremental run
---          reprocesses a trailing 14-day window (by habit_date: a 7-day
---          window plus up to a week of week-bucket lag, because community
---          habit dates are week starts -- an engagement up to 6 days
---          inside the window can bucket to a habit_date outside a 7-day
---          window). Rows currently in the source are emitted with
+--          reprocesses a trailing window starting 14 days before the
+--          target's max date (15 calendar dates inclusive: a 7-day window
+--          plus up to a week of week-bucket lag, because community habit
+--          dates are week starts -- an engagement up to 6 days inside the
+--          window can bucket to a habit_date outside a 7-day window). Rows
+--          currently in the source are emitted with
 --          is_active = true; a source row whose target row was soft-deleted
 --          and later returns to the source is reactivated the same way.
 --          Target rows no longer in the source are emitted with
@@ -35,17 +36,21 @@
 --          unbounded window (the coalesce default is '1900-01-01'), so a
 --          truncated or reset table reloads all history. Rows predating the
 --          is_active column (is_active is null) outside the window are
---          migrated to active, so a rollout without a full refresh does not
---          silently drop history from metrics; a not_null data test on
---          is_active fails loudly if any NULLs remain. The watermark is
---          max(date_key), which is the habit_date (the '1900-01-01'
---          sentinel is a minimum, so it cannot skew max()), clamped to the
---          current date so a corrupt future habit_date cannot permanently
---          advance it, and future-dated rows within the dim_date spine are
---          excluded from the active branch (dates beyond the spine map to
---          the '1900-01-01' sentinel and are reprocessed). Rows with a null
---          habit_date (date_key '1900-01-01') are
---          reprocessed every run. Downstream queries must filter
+--          migrated, so a rollout without a full refresh does not silently
+--          drop history from metrics; a not_null data test on is_active
+--          fails loudly if any NULLs remain. Rows outside the window are
+--          migrated to active, EXCEPT future-dated rows, which are migrated
+--          to inactive: the facts count events that have happened, so a
+--          future row is inactive until its date arrives, when the active
+--          branch reactivates it. The watermark is max(date_key), which is
+--          the habit_date (the '1900-01-01' sentinel is a minimum, so it
+--          cannot skew max()), clamped to the current date so a corrupt
+--          future habit_date cannot permanently advance it, and
+--          future-dated rows are excluded from the active branch on both
+--          the date_key and the raw habit_date (dates beyond the spine map
+--          to the '1900-01-01' sentinel, which would otherwise pass the
+--          date_key filter). Rows with a null habit_date (date_key
+--          '1900-01-01') are reprocessed every run. Downstream queries must filter
 --          is_active = true; the semantic model does so.
 --          Accepted risk: a change to dim_habit (e.g. a threshold change)
 --          retroactively changes is_complete for all historical occurrences
@@ -162,7 +167,12 @@ current_occurrences as (
     -- unwindowed), so the two cannot diverge by a predicate mismatch.
     -- Future-dated rows are excluded (the watermark clamp alone would leave
     -- them active); the future-date exclusion applies to backfills too.
+    -- A date beyond the spine maps to the sentinel, which would pass the
+    -- date_key filter above, so future rows are also excluded on the raw
+    -- habit_date; NULL habit_date stays included (reprocessed via the
+    -- sentinel, as before).
     where cast(coalesce(d.date_key, '1900-01-01') as date) <= current_date
+        and (h.habit_date is null or h.habit_date <= current_date)
         and (
             cast(coalesce(d.date_key, '1900-01-01') as date) >= w.window_start
             or coalesce(d.date_key, '1900-01-01') = '1900-01-01'
@@ -218,13 +228,16 @@ final as (
     where sk.habit_occurrence_key is null
     -- Migration: rows predating the is_active column outside the window are
     -- activated, so a rollout without a full refresh does not silently drop
-    -- history from metrics. That includes future-dated rows (date_key >
-    -- current_date): the active branch excludes them and the deactivated
-    -- branch only touches keys absent from the source, so without the
-    -- future arm a pre-existing future row would be selected by no branch
-    -- and keep is_active NULL, failing the not_null data test. Disjoint
-    -- from the deactivated branch above (which takes every key absent from
-    -- the source, regardless of date) and from the active branch (in the
+    -- history from metrics. Future-dated rows (date_key > current_date)
+    -- are migrated to INACTIVE, not active: the active branch excludes
+    -- future rows, so activating them here would count an occurrence
+    -- dated before this PR ships but not one dated after it. A deactivated
+    -- future row reactivates automatically when its date arrives, via the
+    -- active branch's is_active = false predicate. Without the future arm
+    -- a pre-existing future row would be selected by no branch and keep
+    -- is_active NULL, failing the not_null data test. Disjoint from the
+    -- deactivated branch above (which takes every key absent from the
+    -- source, regardless of date) and from the active branch (in the
     -- source, in-window), so no key is emitted twice: only rows still in
     -- the source are migrated (sk is not null). After the first
     -- incremental run there are no NULLs left and this branch is a no-op.
@@ -242,7 +255,10 @@ final as (
         t.source_id,
         t.habit_value,
         t.is_complete,
-        true as is_active
+        case
+            when cast(t.date_key as date) > current_date then false
+            else true
+        end as is_active
     from {{ this }} as t
     cross join window_start as w
     left join source_keys as sk on t.habit_occurrence_key = sk.habit_occurrence_key
