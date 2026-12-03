@@ -14,6 +14,11 @@ Covers the opencode review findings on PR #192 (issue #87):
 - A source row whose event date moves out of the window is not falsely
   soft-deleted (it stays active with its stale date until the monthly full
   refresh).
+- A retroactive key change outside the window does not double-count: a
+  STAGES session superseding a CLASSIC session for an old night, a contact
+  swapped on an old engagement, and a habit reclassified (met_group to
+  met_1to1) on an old engagement all deactivate the old key.
+- A soft-deleted row that returns to the source is reactivated.
 
 Marked ``dbt``: these are slow integration tests that run dbt builds, so
 they are excluded from the default ``mise run test`` task (``-m "not dbt"``)
@@ -33,7 +38,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -95,8 +100,89 @@ def _duckdb_path(project_dir: Path) -> Path:
     return project_dir / "dbt.duckdb"
 
 
+def _today_utc() -> date:
+    """Today in UTC, matching the model's current_date.
+
+    The dbt subprocess runs with TZ=UTC, so the model's current_date is the
+    UTC date. date.today() would use the local timezone instead and could
+    disagree by a day near midnight.
+    """
+    return datetime.now(UTC).date()
+
+
+def _surrogate_key(*parts: str) -> str:
+    """dbt_utils.generate_surrogate_key: md5 of the '-' joined fields."""
+    return hashlib.md5("-".join(parts).encode()).hexdigest()
+
+
 def _sleep_fixture(project_dir: Path) -> Path:
     return project_dir / "test_fixtures" / "google_health" / "google_health__sleep.csv"
+
+
+def _meetings_to_contacts_fixture(project_dir: Path) -> Path:
+    return project_dir / "test_fixtures" / "hubspot" / "hubspot__meetings_to_contacts.csv"
+
+
+def _set_meeting_contact(project_dir: Path, engagement_id: str, contact_id: str | None) -> None:
+    """Set the (single) contact association for a meeting in the fixture.
+
+    The checked-in fixture's associations reference engagement ids that do
+    not exist, so stg_hubspot__engagement_contacts is empty; this helper
+    adds a real association for a real engagement. Any earlier test row for
+    the engagement is removed first, so calling it twice models a swap.
+    Passing contact_id=None removes the association entirely.
+    """
+    fixture = _meetings_to_contacts_fixture(project_dir)
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    rows = [r for r in rows if not r["_dlt_id"].startswith("test-contact-")]
+    if contact_id is not None:
+        tmpl = rows[0]
+        row = dict(tmpl)
+        row["association_types"] = tmpl["association_types"]
+        row["to_object_id"] = contact_id
+        row["_hubspot__meetings_id"] = engagement_id
+        row["_hubspot__meetings_updated_at"] = "2025-03-19 12:45:00+00:00"
+        row["_dlt_load_id"] = "1775929431.6166284"
+        row["_dlt_id"] = f"test-contact-{engagement_id}-{contact_id}"
+        rows.append(row)
+    with fixture.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _append_sleep_rows(fixture: Path, new_rows: list[dict]) -> None:
+    """Append rows to the (temp) sleep fixture, preserving its columns."""
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    rows.extend(new_rows)
+    with fixture.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _remove_sleep_rows(fixture: Path, name_substr: str) -> None:
+    """Remove fixture rows whose name contains the given substring."""
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    rows = [r for r in rows if name_substr not in r["name"]]
+    with fixture.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _sleep_row(
+    tmpl: dict, suffix: str, sleep_type: str, start: str, end: str, minutes: str
+) -> dict:
+    """A sleep fixture row copied from the template with a new identity."""
+    row = dict(tmpl)
+    row["name"] = f"users/1572136180662765935/dataTypes/sleep/dataPoints/{suffix}"
+    row["sleep__type"] = sleep_type
+    row["sleep__interval__start_time"] = start
+    row["sleep__interval__end_time"] = end
+    row["sleep__summary__minutes_asleep"] = minutes
+    row["_dlt_id"] = suffix
+    return row
 
 
 def _run_dbt(dbt: str, project_dir: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -213,7 +299,7 @@ def test_superseded_session_is_soft_deleted(dbt_exe: str, dbt_project: Path) -> 
     fixture = _sleep_fixture(dbt_project)
     rows = list(csv.DictReader(fixture.read_text().splitlines()))
     tmpl = next(r for r in rows if "gap-fixture-20250218" in r["name"])
-    night = date.today() - timedelta(days=1)
+    night = _today_utc() - timedelta(days=1)
     night_str = night.strftime("%Y%m%d")
     classic = dict(tmpl)
     classic["name"] = (
@@ -329,7 +415,7 @@ def test_source_row_moving_out_of_window_stays_active(dbt_exe: str, dbt_project:
     fixture = _sleep_fixture(dbt_project)
     rows = list(csv.DictReader(fixture.read_text().splitlines()))
     tmpl = next(r for r in rows if "gap-fixture-20250218" in r["name"])
-    night = date.today() - timedelta(days=1)
+    night = _today_utc() - timedelta(days=1)
     night_str = night.strftime("%Y%m%d")
     moved = dict(tmpl)
     moved["name"] = f"users/1572136180662765935/dataTypes/sleep/dataPoints/test-moved-{night_str}"
@@ -368,6 +454,214 @@ def test_source_row_moving_out_of_window_stays_active(dbt_exe: str, dbt_project:
         f"where session_id like '%test-moved-{night_str}%'",
     )
     assert active == [(True,)], "moved source row must stay active, not be soft-deleted"
+
+
+def test_superseded_old_session_is_soft_deleted(dbt_exe: str, dbt_project: Path) -> None:
+    """A STAGES session superseding a CLASSIC one for an OLD night deactivates it.
+
+    Regression for rev-5 blocking: the rev-4 backfill fix loaded the new
+    STAGES key regardless of date, but the windowed deactivated branch left
+    the old CLASSIC row active, double-counting the night. The deactivated
+    branch is now unwindowed, so the old row is deactivated and the active
+    count rises by one (the replacement), not two.
+    """
+    duckdb_path = _duckdb_path(dbt_project)
+    _full_refresh_build(dbt_exe, dbt_project)
+    baseline_count = _active_count(duckdb_path, "fct_health_session_v1")
+
+    fixture = _sleep_fixture(dbt_project)
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    tmpl = next(r for r in rows if "gap-fixture-20250218" in r["name"])
+    classic = _sleep_row(
+        tmpl,
+        "test-old-classic-20250201",
+        "CLASSIC",
+        "2025-02-01T22:00:00+00:00",
+        "2025-02-02T06:00:00+00:00",
+        "450",
+    )
+    _append_sleep_rows(fixture, [classic])
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
+
+    stages = _sleep_row(
+        tmpl,
+        "test-old-stages-20250201",
+        "STAGES",
+        "2025-02-01T22:00:00+00:00",
+        "2025-02-02T06:30:00+00:00",
+        "470",
+    )
+    _append_sleep_rows(fixture, [stages])
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    # The replacement is active; the superseded CLASSIC is not -- the night
+    # is counted once, not twice.
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
+    classic_active = _query(
+        duckdb_path,
+        "select is_active from reporting_dev.fct_health_session_v1 "
+        "where session_id like '%test-old-classic-20250201%'",
+    )
+    stages_active = _query(
+        duckdb_path,
+        "select is_active from reporting_dev.fct_health_session_v1 "
+        "where session_id like '%test-old-stages-20250201%'",
+    )
+    assert classic_active == [(False,)], "superseded old CLASSIC must be inactive"
+    assert stages_active == [(True,)], "STAGES replacement must be active"
+
+
+def test_soft_deleted_session_that_reappears_is_reactivated(
+    dbt_exe: str, dbt_project: Path
+) -> None:
+    """A soft-deleted row whose source row returns is reactivated.
+
+    Regression for rev-5 medium: branch 1 only re-emitted a key when it was
+    in-window or absent from the target, so a target row with is_active =
+    false and an old event date that later returned to the source stayed
+    inactive forever. The active branch now also re-emits inactive target
+    rows that are back in the source.
+    """
+    duckdb_path = _duckdb_path(dbt_project)
+    _full_refresh_build(dbt_exe, dbt_project)
+    baseline_count = _active_count(duckdb_path, "fct_health_session_v1")
+
+    fixture = _sleep_fixture(dbt_project)
+    rows = list(csv.DictReader(fixture.read_text().splitlines()))
+    tmpl = next(r for r in rows if "gap-fixture-20250218" in r["name"])
+    session = _sleep_row(
+        tmpl,
+        "test-reappear-20250205",
+        "STAGES",
+        "2025-02-05T22:00:00+00:00",
+        "2025-02-06T06:00:00+00:00",
+        "440",
+    )
+    _append_sleep_rows(fixture, [session])
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
+
+    # Remove the source row: the target row is soft-deleted.
+    _remove_sleep_rows(fixture, "test-reappear-20250205")
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count
+    inactive = _query(
+        duckdb_path,
+        "select is_active from reporting_dev.fct_health_session_v1 "
+        "where session_id like '%test-reappear-20250205%'",
+    )
+    assert inactive == [(False,)], "removed session must be soft-deleted"
+
+    # The source row returns: the target row must reactivate.
+    _append_sleep_rows(fixture, [session])
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_health_session_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_health_session_v1") == baseline_count + 1
+    active = _query(
+        duckdb_path,
+        "select is_active from reporting_dev.fct_health_session_v1 "
+        "where session_id like '%test-reappear-20250205%'",
+    )
+    assert active == [(True,)], "reappearing session must be reactivated"
+
+
+def test_contact_swap_on_old_engagement_deactivates_old_key(
+    dbt_exe: str, dbt_project: Path
+) -> None:
+    """Swapping a contact on an old engagement deactivates the old association.
+
+    Regression for rev-5 blocking (engagement): the fixture's associations
+    reference engagement ids that do not exist, so the test adds a real one.
+    Meeting 75353410387 (2025-03-19) starts with no contacts. Adding contact
+    A creates a new key via backfill; swapping A for B must deactivate A's
+    row, so the engagement keeps exactly one active association at each
+    step -- no double-count.
+    """
+    duckdb_path = _duckdb_path(dbt_project)
+    _full_refresh_build(dbt_exe, dbt_project)
+    baseline_count = _active_count(duckdb_path, "fct_engagement_v1")
+
+    engagement_id = "75353410387"
+    contact_a = "131430860823"
+    contact_b = "82785701730"
+
+    # Step 1: add contact A (0 -> 1 contact).
+    _set_meeting_contact(dbt_project, engagement_id, contact_a)
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_engagement_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_engagement_v1") == baseline_count
+    rows_a = _query(
+        duckdb_path,
+        "select person_key, associate_count, engagement_kind, is_active "
+        "from reporting_dev.fct_engagement_v1 "
+        f"where engagement_id = '{engagement_id}' order by person_key",
+    )
+    assert len(rows_a) == 2, "old no-contact row + new contact-A row"
+    active_a = [r for r in rows_a if r[3]]
+    assert len(active_a) == 1, "exactly one active association after adding A"
+    assert active_a[0][0] == _surrogate_key(contact_a), "active row must be contact A"
+    assert active_a[0][1] == 1 and active_a[0][2] == "1to1"
+    inactive_a = [r for r in rows_a if not r[3]]
+    assert inactive_a[0][0] == "UNKNOWN_PERSON", "old no-contact row must be inactive"
+
+    # Step 2: swap A for B.
+    _set_meeting_contact(dbt_project, engagement_id, contact_b)
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "fct_engagement_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_engagement_v1") == baseline_count
+    rows_b = _query(
+        duckdb_path,
+        "select person_key, is_active from reporting_dev.fct_engagement_v1 "
+        f"where engagement_id = '{engagement_id}' order by person_key",
+    )
+    assert len(rows_b) == 3, "no-contact + A + B rows"
+    active_b = [r for r in rows_b if r[1]]
+    assert len(active_b) == 1, "exactly one active association after the swap"
+    assert active_b[0][0] == _surrogate_key(contact_b), "active row must be contact B"
+    assert dict(rows_b)[_surrogate_key(contact_a)] is False, "contact A must be inactive"
+
+
+def test_habit_reclassification_on_old_engagement_deactivates_old_key(
+    dbt_exe: str, dbt_project: Path
+) -> None:
+    """Reclassifying an old engagement (met_group -> met_1to1) deactivates the old key.
+
+    Regression for rev-5 blocking (habit): meeting 75353410387 (2025-03-19)
+    starts with no contacts, so its community habit is met_group (week of
+    2025-03-17). Adding one contact reclassifies it to met_1to1, a new
+    habit_occurrence_key loaded via backfill. The old met_group key must be
+    deactivated, so the habit is counted once, not twice.
+    """
+    duckdb_path = _duckdb_path(dbt_project)
+    _full_refresh_build(dbt_exe, dbt_project)
+    baseline_count = _active_count(duckdb_path, "fct_habit_occurrence_v1")
+
+    engagement_id = "75353410387"
+    old_key = _surrogate_key(engagement_id, "met_group")
+    new_key = _surrogate_key(engagement_id, "met_1to1")
+
+    _set_meeting_contact(dbt_project, engagement_id, "131430860823")
+    # +fct_habit_occurrence_v1: int_habits is a materialized table (not a
+    # view), so it must be rebuilt too, or the fact reads the stale table
+    # from the full refresh and never sees the reclassification.
+    result = _run_dbt(dbt_exe, dbt_project, ["build", "--select", "+fct_habit_occurrence_v1"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert _active_count(duckdb_path, "fct_habit_occurrence_v1") == baseline_count
+    rows = _query(
+        duckdb_path,
+        "select habit_occurrence_key, is_active from reporting_dev.fct_habit_occurrence_v1 "
+        f"where source_id = '{engagement_id}' and habit_period = 'week'",
+    )
+    assert len(rows) == 2, "old met_group + new met_1to1 occurrence"
+    assert dict(rows)[old_key] is False, "old met_group occurrence must be inactive"
+    assert dict(rows)[new_key] is True, "new met_1to1 occurrence must be active"
 
 
 def test_incremental_run_on_empty_target_loads_all_rows(dbt_exe: str, dbt_project: Path) -> None:

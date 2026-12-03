@@ -10,10 +10,16 @@
 -- Incremental: soft-delete on engagement_key. Each incremental run
 --          reprocesses a trailing 7-day window (by occurred_at date, so an
 --          engagement and its associations stay in the same window). Rows
---          currently in the source are emitted with is_active = true; target
---          rows in the window that are no longer in the source are emitted
---          with is_active = false (a soft delete -- no rows are physically
---          removed, and no hook runs). Because an engagement in the window
+--          currently in the source are emitted with is_active = true; a
+--          source row whose target row was soft-deleted and later returns
+--          to the source is reactivated the same way. Target rows no
+--          longer in the source are emitted with is_active = false (a
+--          soft delete -- no rows are physically removed, and no hook
+--          runs), regardless of date: the deactivated branch compares
+--          against the unwindowed source key set, so a retroactive key
+--          change outside the window (e.g. a contact swapped on an old
+--          engagement) deactivates the old association instead of
+--          double-counting it. Because an engagement in the window
 --          is fully recomputed, all its association rows are re-derived with
 --          the current associate_count and engagement_kind, not just the new
 --          row. The window start is computed once from the target before any
@@ -23,11 +29,7 @@
 --          dates outside the dim_date spine. A source row not yet in the
 --          target is loaded even if its occurred_at is older than the window
 --          (a late-arriving backfill), so backfills are not silently absent
---          until the monthly full refresh. The deactivated branch compares
---          target keys against the unwindowed source key set, so a source
---          row whose occurred_at moved out of the window is not falsely
---          soft-deleted (it stays active with its stale date until the
---          monthly full refresh). An empty target yields an
+--          until the monthly full refresh. An empty target yields an
 --          unbounded window (the coalesce default is '1900-01-01'), so a
 --          truncated or reset table reloads all history. Rows predating the
 --          is_active column (is_active is null) outside the window are
@@ -54,6 +56,15 @@
     incremental_strategy = 'merge',
     on_schema_change = 'append_new_columns',
 ) }}
+
+-- Target columns, decided once at compile time. The is_active column is
+-- added by on_schema_change AFTER the model SQL runs, so on the first
+-- incremental run (rollout) it does not exist yet and must not be
+-- referenced; the active branch's reactivation predicate and the
+-- migration branch below both consult this list.
+{% if is_incremental() %}
+{% set target_cols = adapter.get_columns_in_relation(this) | map(attribute='name') | list %}
+{% endif %}
 
 with
 -- Import CTEs: one per upstream model, selected as-is
@@ -129,7 +140,9 @@ window_start as (
 -- Current associations: source rows in the window, active. A source row
 -- not yet in the target is also loaded even if its occurred_at is older
 -- than the window (a late-arriving backfill), so it is not silently
--- absent until the monthly full refresh.
+-- absent until the monthly full refresh. A source row whose target row
+-- was soft-deleted (is_active = false) and later returns to the source
+-- is reactivated, regardless of date.
 current_associations as (
 
     select
@@ -177,6 +190,9 @@ current_associations as (
             or coalesce(d.date_key, '1900-01-01') = '1900-01-01'
             {% if is_incremental() %}
             or t.engagement_key is null
+            {% if 'is_active' in target_cols %}
+            or t.is_active = false
+            {% endif %}
             {% endif %}
         )
 
@@ -200,14 +216,17 @@ final as (
     select * from current_associations
 
     {% if is_incremental() %}
-    -- Deactivated associations: target rows in the window that are no longer
-    -- in the source (e.g. a contact removed from an engagement). Compared
+    -- Deactivated associations: target rows no longer in the source (e.g.
+    -- a contact removed from or swapped on an engagement). Compared
     -- against the unwindowed source_keys, not the windowed
-    -- current_associations, so a source row whose occurred_at moved out of
-    -- the window does not falsely soft-delete its target row (it stays
-    -- active with its stale date until the monthly full refresh).
-    -- Soft-deleted by setting is_active = false; no rows are physically
-    -- removed.
+    -- current_associations, and with NO window filter: a retroactive key
+    -- change outside the window must deactivate the old association,
+    -- otherwise the backfill branch loads the new key while the old one
+    -- stays active and the contact is double-counted. A source row whose
+    -- occurred_at moved out of the window is not falsely soft-deleted
+    -- either, because it is still in source_keys (it stays active with
+    -- its stale date until the monthly full refresh). Soft-deleted by
+    -- setting is_active = false; no rows are physically removed.
     union all
     select
         t.engagement_key,
@@ -221,24 +240,21 @@ final as (
         t.engagement_kind,
         false as is_active
     from {{ this }} as t
-    cross join window_start as w
     left join source_keys as sk on t.engagement_key = sk.engagement_key
     where sk.engagement_key is null
-        and (
-            cast(t.date_key as date) >= w.window_start
-            or t.date_key = '1900-01-01'
-        )
     -- Migration: rows predating the is_active column outside the window are
     -- activated, so a rollout without a full refresh does not silently drop
     -- history from metrics. Disjoint from the deactivated branch above
-    -- (inside the window) and from the active branch (in the source), so no
-    -- key is emitted twice. After the first incremental run there are no
-    -- NULLs left and this branch is a no-op. A not_null data test on
-    -- is_active fails loudly if any NULLs remain.
+    -- (which takes every key absent from the source, regardless of date)
+    -- and from the active branch (in the source), so no key is emitted
+    -- twice: only rows still in the source are migrated (sk is not null).
+    -- After the first incremental run there are no NULLs left and this
+    -- branch is a no-op. A not_null data test on is_active fails loudly
+    -- if any NULLs remain.
     -- The column is added by on_schema_change AFTER this SQL runs, so the
     -- branch cannot reference t.is_active when the column does not exist
     -- yet: which WHERE clause to use is decided at compile time from the
-    -- target's actual columns.
+    -- target's actual columns (target_cols, set above).
     union all
     select
         t.engagement_key,
@@ -253,12 +269,14 @@ final as (
         true as is_active
     from {{ this }} as t
     cross join window_start as w
-    {% set target_cols = adapter.get_columns_in_relation(this) | map(attribute='name') | list %}
+    left join source_keys as sk on t.engagement_key = sk.engagement_key
     {% if 'is_active' not in target_cols %}
-    where cast(t.date_key as date) < w.window_start
+    where sk.engagement_key is not null
+        and cast(t.date_key as date) < w.window_start
         and t.date_key <> '1900-01-01'
     {% else %}
-    where t.is_active is null
+    where sk.engagement_key is not null
+        and t.is_active is null
         and cast(t.date_key as date) < w.window_start
         and t.date_key <> '1900-01-01'
     {% endif %}

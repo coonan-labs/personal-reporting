@@ -8,23 +8,37 @@ how long it can last.
 ## How the incremental load works
 
 Each model carries an `is_active` boolean (a soft-delete / deactivate flag).
-Each incremental run reprocesses a trailing **7-day window** in a single SQL
-statement, with no hook and no physical delete (`fct_health_session_v1` uses
-8 days: 7 plus a 1-day lookback, because the overlap dedup in
+Each incremental run reprocesses a trailing window in a single SQL
+statement, with no hook and no physical delete. The window length differs
+per model: `fct_engagement_v1` uses 7 days; `fct_health_session_v1` starts
+8 days before the target's max date, covering 9 calendar dates inclusive
+(a 7-day window plus a 1-day lookback, because the overlap dedup in
 `core_sleep_sessions` is on `started_at` intervals, so a session pair
-straddling midnight can fall in different `session_date` values):
+straddling midnight can fall in different `session_date` values);
+`fct_habit_occurrence_v1` uses 14 days (a 7-day window plus up to a week of
+week-bucket lag, because community habit dates are week starts -- an
+engagement up to 6 days inside the window can bucket to a `habit_date`
+outside a 7-day window):
 
 - Rows currently in the source, in the window, are emitted with
   `is_active = true`. A source row not yet in the target is also emitted
   with `is_active = true` even if its event date is older than the window
   (a late-arriving backfill), so backfills are not silently absent until
-  the monthly full refresh.
-- Target rows in the window that are no longer in the source are emitted with
-  `is_active = false` (soft-deleted). They are retained, not removed, until a
-  full refresh rebuilds the table from the source. The deactivated branch
-  compares target keys against the **unwindowed** source key set, so a source
-  row whose event date moved out of the window is not falsely soft-deleted
-  (it stays active with its stale date until a full refresh).
+  the monthly full refresh. A source row whose target row was soft-deleted
+  (`is_active = false`) and later returns to the source is reactivated
+  the same way, regardless of date.
+- Target rows no longer in the source are emitted with `is_active = false`
+  (soft-deleted). They are retained, not removed, until a full refresh
+  rebuilds the table from the source. The deactivated branch compares
+  target keys against the **unwindowed** source key set and has **no
+  window filter**: a retroactive key change outside the window (a STAGES
+  recording superseding a CLASSIC session for an old night, a contact
+  swapped on an old engagement, a habit reclassified on an old engagement)
+  deactivates the old row, so the new key loaded by the backfill branch
+  replaces it instead of double-counting it. A source row whose event date
+  moved out of the window is not falsely soft-deleted either, because it
+  is still in the source key set (it stays active with its stale date
+  until a full refresh).
 - The model `merge`s the result back in (upsert on the surrogate key).
 
 The window start is computed once from the target before any change, so the
@@ -37,8 +51,10 @@ advance it. Future-dated rows **within** the `dim_date` spine are excluded
 from the active branch; dates beyond the spine (before 2016 or after 2030)
 map to the `1900-01-01` sentinel and are reprocessed every run, so they are
 not excluded -- a pre-existing consequence of the sentinel, not a separate
-filter. An empty target yields an unbounded window (the coalesce default is
-`1900-01-01`), so a truncated or reset table reloads all history.
+filter. A future-dated row already present in the target stays active (the
+active branch excludes it, but nothing deactivates a row whose key is still
+in the source). An empty target yields an unbounded window (the coalesce
+default is `1900-01-01`), so a truncated or reset table reloads all history.
 
 ## Rollout: migrating pre-existing tables
 
@@ -50,13 +66,18 @@ that safe:
   column (`is_active is null`) outside the window as active, so a rollout
   without a full refresh does not silently drop history from metrics. After
   the first incremental run there are no NULLs left and the branch is a
-  no-op. One subtlety: `on_schema_change` adds the column *after* the model
-  SQL runs, so the branch cannot reference `t.is_active` when the column
-  does not exist yet (DuckDB raises a binder error). Which `WHERE` clause
-  to use is therefore decided at compile time from the target's actual
-  columns (`adapter.get_columns_in_relation`): when the column is missing,
-  all pre-existing rows outside the window are migrated; when it exists,
-  only the NULL rows are.
+  no-op. Only rows still in the source are migrated: a pre-existing row
+  whose key is absent from the source is handled by the (unwindowed)
+  deactivated branch instead, so no key is emitted twice. One subtlety:
+  `on_schema_change` adds the column *after* the model SQL runs, so the
+  branch cannot reference `t.is_active` when the column does not exist yet
+  (DuckDB raises a binder error). Which `WHERE` clause to use is therefore
+  decided at compile time from the target's actual columns
+  (`adapter.get_columns_in_relation`): when the column is missing, all
+  pre-existing rows outside the window are migrated; when it exists, only
+  the NULL rows are. The same compile-time list guards the active branch's
+  reactivation predicate (`t.is_active = false`), which is only referenced
+  once the column exists.
 - **No `not_null` constraint on `is_active`.** DuckDB cannot `ADD` a `NOT
   NULL` column to a non-empty table (verified: `ConstraintException`), so a
   `not_null` constraint would make the rollout `ALTER` fail before the
@@ -108,16 +129,21 @@ This handles the cases a plain merge-on-watermark cannot:
 
 ## Accepted residual risk
 
-The 7-day window bounds what an incremental run can correct. The following
+The window bounds what an incremental run can correct. The following
 are **not** picked up by an incremental run and can leave the facts diverging
 from their upstream inputs until a full refresh:
 
 - A **change** to an existing session, engagement, or habit occurrence older
-  than 7 days (e.g. a contact added to an engagement from a month ago, or a
-  late correction to an old sleep session). Note this is about changes to
-  rows already in the target: a **brand-new** backfilled row is loaded
+  than the window (e.g. a contact added to an engagement from a month ago,
+  or a late correction to an old sleep session). Note this is about changes
+  to rows already in the target that keep the same key: a **brand-new**
+  backfilled row is loaded regardless of its date, and a **key change**
+  (supersede, contact swap, reclassification) deactivates the old row
   regardless of its date (see "How the incremental load works"), so only
-  edits to existing old rows wait for the full refresh.
+  same-key edits to existing old rows wait for the full refresh. For habits
+  the window is 14 days on the week-start `habit_date`, which covers
+  engagements up to ~20 days old; for health it is 9 calendar dates on
+  `session_date`; for engagement 7 days on `occurred_at`.
 - A change to **`dim_habit`** (e.g. a threshold change), which retroactively
   changes `is_complete` for **all** historical habit occurrences. `dim_habit`
   is a full-refresh SCD1 dimension rebuilt every run, but the fact only
@@ -131,8 +157,8 @@ The divergence above is bounded by the **monthly reconciliation workflow**
 `--full` and runs dbt with `--full-refresh`. That rebuilds these three marts
 from scratch, healing any divergence (and dropping soft-deleted rows). So the
 facts can diverge from their inputs for **at most about a month**, and only
-for the cases above; everything within the 7-day window is corrected on the
-next scheduled run.
+for the cases above; everything within each model's window is corrected on
+the next scheduled run.
 
 If a threshold change or an old-record correction needs to be reflected
 sooner, trigger a manual full refresh via the `manual-load-transform`
@@ -142,12 +168,16 @@ workflow (`force_full_refresh`) instead of waiting for the monthly run.
 
 `tests/unit/dbt/test_incremental_parity.py` covers this behaviour on the mock
 target: full-refresh vs incremental parity (active counts and row hashes), a
-superseded session being soft-deleted, an incremental run on existing-but-empty
-fact tables loading every row, a rollout migration (pre-existing tables
-without `is_active`) leaving no NULLs and matching a full refresh, a
-backfilled old session being loaded by an incremental run, and a source row
-whose event date moves out of the window staying active (not falsely
-soft-deleted).
+superseded session being soft-deleted (in-window and for an old night), an
+incremental run on existing-but-empty fact tables loading every row, a
+rollout migration (pre-existing tables without `is_active`) leaving no NULLs
+and matching a full refresh, a backfilled old session being loaded by an
+incremental run, a source row whose event date moves out of the window
+staying active (not falsely soft-deleted), a soft-deleted session that
+returns to the source being reactivated, a contact swapped on an old
+engagement deactivating the old association, and a habit reclassified
+(met_group to met_1to1) on an old engagement deactivating the old
+occurrence.
 
 The tests are marked `dbt` and excluded from the default `mise run test`
 task, because they run dbt builds and are slow. They run explicitly in
