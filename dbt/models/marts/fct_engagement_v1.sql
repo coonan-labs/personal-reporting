@@ -22,11 +22,19 @@
 --          double-counting it. Because an engagement in the window
 --          is fully recomputed, all its association rows are re-derived with
 --          the current associate_count and engagement_kind, not just the new
---          row. The window start is computed once from the target before any
---          change, so the cutoff cannot shift mid-run. Both the active and
---          deactivated branches filter on the same effective date_key
---          (coalesce(d.date_key, '1900-01-01')), so they cannot diverge for
---          dates outside the dim_date spine. A source row not yet in the
+--          row. Outside the window only the new association key is loaded
+--          (a backfill); sibling rows keep their old associate_count /
+--          engagement_kind until the monthly full refresh, so the same
+--          engagement can briefly carry inconsistent degenerate fields.
+--          The window start is computed once from the target before any
+--          change, so the cutoff cannot shift mid-run. The active branch
+--          filters on the effective date_key (coalesce(d.date_key,
+--          '1900-01-01')); the deactivated branch deliberately has no date
+--          predicate at all (it is unwindowed), so a retroactive key
+--          change deactivates regardless of date -- do not "restore" a
+--          window filter there. Out-of-spine dates map to the
+--          '1900-01-01' sentinel on both sides, so the branches cannot
+--          diverge for them. A source row not yet in the
 --          target is loaded even if its occurred_at is older than the window
 --          (a late-arriving backfill), so backfills are not silently absent
 --          until the monthly full refresh. An empty target yields an
@@ -178,12 +186,12 @@ current_associations as (
     left join {{ this }} as t
         on t.engagement_key = {{ dbt_utils.generate_surrogate_key(['e.engagement_id', 'ec.contact_id']) }}
     {% endif %}
-    -- One effective-date predicate on date_key, shared with the deactivated
-    -- branch below: a source date outside the dim_date spine maps to the
-    -- '1900-01-01' sentinel and is reprocessed every run, never
-    -- soft-deleted by a predicate mismatch. Future-dated rows are excluded
-    -- (the watermark clamp alone would leave them active); the future-date
-    -- exclusion applies to backfills too.
+    -- One effective-date predicate on date_key: a source date outside the
+    -- dim_date spine maps to the '1900-01-01' sentinel and is reprocessed
+    -- every run. The deactivated branch has no date predicate (it is
+    -- unwindowed), so the two cannot diverge by a predicate mismatch.
+    -- Future-dated rows are excluded (the watermark clamp alone would leave
+    -- them active); the future-date exclusion applies to backfills too.
     where cast(coalesce(d.date_key, '1900-01-01') as date) <= current_date
         and (
             cast(coalesce(d.date_key, '1900-01-01') as date) >= w.window_start
@@ -244,13 +252,17 @@ final as (
     where sk.engagement_key is null
     -- Migration: rows predating the is_active column outside the window are
     -- activated, so a rollout without a full refresh does not silently drop
-    -- history from metrics. Disjoint from the deactivated branch above
-    -- (which takes every key absent from the source, regardless of date)
-    -- and from the active branch (in the source), so no key is emitted
-    -- twice: only rows still in the source are migrated (sk is not null).
-    -- After the first incremental run there are no NULLs left and this
-    -- branch is a no-op. A not_null data test on is_active fails loudly
-    -- if any NULLs remain.
+    -- history from metrics. That includes future-dated rows (date_key >
+    -- current_date): the active branch excludes them and the deactivated
+    -- branch only touches keys absent from the source, so without the
+    -- future arm a pre-existing future row would be selected by no branch
+    -- and keep is_active NULL, failing the not_null data test. Disjoint
+    -- from the deactivated branch above (which takes every key absent from
+    -- the source, regardless of date) and from the active branch (in the
+    -- source, in-window), so no key is emitted twice: only rows still in
+    -- the source are migrated (sk is not null). After the first
+    -- incremental run there are no NULLs left and this branch is a no-op.
+    -- A not_null data test on is_active fails loudly if any NULLs remain.
     -- The column is added by on_schema_change AFTER this SQL runs, so the
     -- branch cannot reference t.is_active when the column does not exist
     -- yet: which WHERE clause to use is decided at compile time from the
@@ -272,12 +284,18 @@ final as (
     left join source_keys as sk on t.engagement_key = sk.engagement_key
     {% if 'is_active' not in target_cols %}
     where sk.engagement_key is not null
-        and cast(t.date_key as date) < w.window_start
+        and (
+            cast(t.date_key as date) < w.window_start
+            or cast(t.date_key as date) > current_date
+        )
         and t.date_key <> '1900-01-01'
     {% else %}
     where sk.engagement_key is not null
         and t.is_active is null
-        and cast(t.date_key as date) < w.window_start
+        and (
+            cast(t.date_key as date) < w.window_start
+            or cast(t.date_key as date) > current_date
+        )
         and t.date_key <> '1900-01-01'
     {% endif %}
     {% endif %}

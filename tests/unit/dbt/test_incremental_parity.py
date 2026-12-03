@@ -664,6 +664,52 @@ def test_habit_reclassification_on_old_engagement_deactivates_old_key(
     assert dict(rows)[new_key] is True, "new met_1to1 occurrence must be active"
 
 
+def test_rollout_migrates_future_dated_row(dbt_exe: str, dbt_project: Path) -> None:
+    """Rollout: a pre-existing future-dated row is migrated, not left NULL.
+
+    Regression for rev-6: the migration branch only covered date_key <
+    window_start, so a pre-existing row with a future date_key (still in
+    the source, e.g. a scheduled HubSpot meeting the old model did not
+    filter) was selected by no branch -- the active branch excludes future
+    rows, the deactivated branch only touches keys absent from the source
+    -- and kept is_active NULL, failing the not_null data test. The
+    migration predicate now also covers date_key > current_date.
+    """
+    duckdb_path = _duckdb_path(dbt_project)
+    _full_refresh_build(dbt_exe, dbt_project)
+    baseline_count = _active_count(duckdb_path, "fct_engagement_v1")
+
+    # Seed a future-dated row: move one engagement's target date_key into
+    # the future. Its key stays in the source (the engagement exists), so
+    # the deactivated branch must not touch it and the active branch
+    # excludes it -- only the migration branch can give it an is_active
+    # value. The same predicate is in all three models; engagement is the
+    # realistic case (a scheduled meeting).
+    engagement_id = "111174184483"
+    future = (_today_utc() + timedelta(days=30)).isoformat()
+    _execute(
+        duckdb_path,
+        f"update reporting_dev.fct_engagement_v1 set date_key = '{future}' "
+        f"where engagement_id = '{engagement_id}'",
+    )
+    _execute(duckdb_path, "alter table reporting_dev.fct_engagement_v1 drop column is_active")
+
+    result = _run_dbt(dbt_exe, dbt_project, ["build"])
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    nulls = _query(
+        duckdb_path,
+        "select count(*) from reporting_dev.fct_engagement_v1 where is_active is null",
+    )
+    assert nulls == [(0,)], "future-dated row must be migrated, not left NULL"
+    assert _active_count(duckdb_path, "fct_engagement_v1") == baseline_count
+    future_active = _query(
+        duckdb_path,
+        "select is_active from reporting_dev.fct_engagement_v1 "
+        f"where engagement_id = '{engagement_id}'",
+    )
+    assert future_active == [(True,)], "future-dated row must be active, not lost"
+
+
 def test_incremental_run_on_empty_target_loads_all_rows(dbt_exe: str, dbt_project: Path) -> None:
     """An incremental run against existing-but-empty fact tables loads every row.
 
