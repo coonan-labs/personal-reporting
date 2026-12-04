@@ -252,12 +252,12 @@ models:
         description: Count of completed habits
         type: simple
         agg: sum
-        expr: case when is_complete then 1 else 0 end
+        expr: case when is_active and is_complete then 1 else 0 end
       - name: total_habits
         description: Total count of habit records
         type: simple
         agg: count
-        expr: habit_occurrence_key
+        expr: case when is_active then habit_occurrence_key end
       - name: completion_rate
         description: >
           Percentage of row-level habits completed. Count habits are excluded
@@ -267,8 +267,8 @@ models:
         agg: average
         expr: >
           case
-            when is_complete then 1.0
-            when not is_complete then 0.0
+            when is_active and is_complete then 1.0
+            when is_active and not is_complete then 0.0
           end
     derived_semantics:
       dimensions:
@@ -317,6 +317,17 @@ models:
           Whether the occurrence met its goal; null for count habits whose
           adherence is evaluated at aggregation.
         data_type: boolean
+      - name: is_active
+        description: >-
+          Whether the occurrence is currently in the source. False when the
+          occurrence was reclassified or removed (soft delete); downstream
+          queries must filter is_active = true.
+        data_type: boolean
+        # No not_null constraint: DuckDB cannot ADD a NOT NULL column to a
+        # non-empty table, so the rollout ALTER would fail before the
+        # migration branch could fill the column. The not_null data test
+        # below is the enforcement instead.
+        data_tests: [not_null]
   - name: fct_engagement
     description: >
       Relationship-maintenance bridge fact, one row per engagement-contact
@@ -341,22 +352,22 @@ models:
         description: Total count of distinct engagements
         type: simple
         agg: count_distinct
-        expr: engagement_id
+        expr: case when is_active then engagement_id end
       - name: synchronous_engagements
         description: Count of distinct synchronous engagements (calls, meetings)
         type: simple
         agg: count_distinct
-        expr: case when is_synchronous then engagement_id else null end
+        expr: case when is_active and is_synchronous then engagement_id else null end
       - name: asynchronous_engagements
         description: Count of distinct asynchronous engagements (emails, etc.)
         type: simple
         agg: count_distinct
-        expr: case when not is_synchronous then engagement_id else null end
+        expr: case when is_active and not is_synchronous then engagement_id else null end
       - name: contact_count
         description: Count of distinct contacts involved in engagements
         type: simple
         agg: count_distinct
-        expr: person_key
+        expr: case when is_active then person_key end
     derived_semantics:
       dimensions:
         - name: engagement_date
@@ -420,6 +431,17 @@ models:
         data_type: string
         dimension:
           type: categorical
+      - name: is_active
+        description: >-
+          Whether the association is currently in the source. False when the
+          contact was removed from the engagement (soft delete); downstream
+          queries must filter is_active = true.
+        data_type: boolean
+        # No not_null constraint: DuckDB cannot ADD a NOT NULL column to a
+        # non-empty table, so the rollout ALTER would fail before the
+        # migration branch could fill the column. The not_null data test
+        # below is the enforcement instead.
+        data_tests: [not_null]
   - name: fct_health_session
     description: >
       Health session fact, one row per sleep or exercise session disambiguated
@@ -500,6 +522,17 @@ models:
       - name: provider
         description: Source system that recorded the session.
         data_type: string
+      - name: is_active
+        description: >-
+          Whether the session is currently in the source. False when the
+          session was superseded by a more robust recording (soft delete);
+          downstream queries must filter is_active = true.
+        data_type: boolean
+        # No not_null constraint: DuckDB cannot ADD a NOT NULL column to a
+        # non-empty table, so the rollout ALTER would fail before the
+        # migration branch could fill the column. The not_null data test
+        # below is the enforcement instead.
+        data_tests: [not_null]
   - name: fct_health_data_gaps
     description: >
       Health data gaps fact, one row per calendar date in the observed window

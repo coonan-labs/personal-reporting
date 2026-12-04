@@ -18,6 +18,7 @@ Personal Reporting Documentation
    agent_container
    personal_progress_datamart
    dbt
+   incremental-risk
 
 .. include:: ../../README.md
    :parser: myst_parser.sphinx_

@@ -182,6 +182,7 @@ month-start), matching `int_habits`.
 | `source_id` | string | lineage: Notion `page_id`, cast date, or engagement id |
 | `habit_value` | numeric | measure; 1/0 for tickbox, value for numbers/counts |
 | `is_complete` | bool | measure; computed vs `dim_habit` (tickbox `= 1.0`; number `>=`/`<=` threshold per `is_below_threshold`); **NULL for count habits** |
+| `is_active` | bool | soft-delete flag (incremental models only): `true` for current rows, `false` for rows superseded, reclassified, or removed from the source. **All queries and derived metrics must filter `where is_active`**; the semantic-layer metrics do so. |
 
 Notes:
 - `sleep_minutes` and `steps` appear on this fact as daily habit rows (summed per
@@ -210,6 +211,7 @@ attributes are repeated (degenerate) so engagement counts remain possible.
 | `is_synchronous` | bool | degenerate: sync = meeting/call, async = communication |
 | `associate_count` | int | measure, engagement-level: contacts on this engagement (repeated per row) |
 | `engagement_kind` | string | degenerate: `1to1` (`associate_count = 1`), `group` (`>= 2`), `unspecified` (`0`) |
+| `is_active` | bool | soft-delete flag (incremental models only): `true` for current rows, `false` for associations removed from the source. **All queries and derived metrics must filter `where is_active`**; the semantic-layer metrics do so. |
 
 Notes:
 - Deriving `engagement_kind` keeps the fact aligned with the `met_1to1` /
@@ -236,6 +238,7 @@ disambiguated by `session_kind`; kind-specific measures are NULL for the other k
 | `active_duration_minutes` | numeric | measure, exercise only |
 | `calories_kcal` / `distance_meters` / `pace_seconds_per_meter` / `step_count` | numeric | measures, exercise only |
 | `provider` | string | `google_health` |
+| `is_active` | bool | soft-delete flag (incremental models only): `true` for current rows, `false` for sessions superseded by a more robust recording. **All queries and derived metrics must filter `where is_active`**; consumers filter it directly (this fact has no semantic model). |
 
 Notes:
 - `is_main_sleep` is collapsed into `sleep_type` (`MAIN` / `OTHER`). The source's
@@ -279,9 +282,21 @@ prod via BigQuery), feeding `dim_group_tier`. Columns: `group_tier` (1–3),
 
 ## Derived metrics (reporting layer, not new tables)
 
+All derived metrics filter `where is_active` on the incremental facts
+(`fct_habit_occurrence`, `fct_engagement`, `fct_health_session`); without
+it, soft-deleted rows (superseded, reclassified, or removed from the
+source) would be counted. The semantic-layer metrics already apply the
+filter.
+
+Future-dated rows are not counted: the facts count events that have
+happened, so a HubSpot meeting scheduled for next week is inactive until
+its date arrives, when it reactivates automatically. This applies to
+brand-new future rows and to pre-existing future rows migrated on rollout
+alike.
+
 | Theme | Metric | Computed from |
 |---|---|---|
-| Habit completion | completion_rate = `sum(is_complete) / count(*)` per habit per week/month/year | `fct_habit_occurrence` + `dim_date` |
+| Habit completion | completion_rate = `sum(is_complete) / count(*)` per habit per week/month/year, `where is_active` | `fct_habit_occurrence` + `dim_date` |
 | Habit completion | streak of consecutive complete weeks/months | `fct_habit_occurrence` |
 | Adherence | `target_met` = completion_rate `>= dim_habit.target_pct` | completion_rate + `dim_habit` |
 | Adherence | gap = `target_pct - completion_rate`; % of active goals met | above |
