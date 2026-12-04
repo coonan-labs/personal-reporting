@@ -1,6 +1,26 @@
 # CHANGELOG
 
 
+## v0.2.0 (2026-12-04)
+
+### Chores
+
+- **deps**: Bump actions/upload-pages-artifact from 4.0.0 to 5.0.0
+  ([#189](https://github.com/coonan-labs/personal-reporting/pull/189),
+  [`047aa04`](https://github.com/coonan-labs/personal-reporting/commit/047aa0409a9344422315c6dcbb2035e162f9824e))
+
+- **deps**: Bump godatadriven/dbt-bouncer from 3.8.0 to 4.8.0
+  ([`06957c5`](https://github.com/coonan-labs/personal-reporting/commit/06957c57b5e5d55bf43fe5172a3626786d2ff371))
+
+- **deps**: Bump semver ([#191](https://github.com/coonan-labs/personal-reporting/pull/191),
+  [`99c1934`](https://github.com/coonan-labs/personal-reporting/commit/99c19343cfaa173cbb3e594eaf54cb3236c1e795))
+
+### Features
+
+- Implement incremental dbt models for event facts
+  ([`bc17df9`](https://github.com/coonan-labs/personal-reporting/commit/bc17df956cb72669930cd364fcdb293083c9ed22))
+
+
 ## v0.1.1 (2026-12-01)
 
 ### Bug Fixes
