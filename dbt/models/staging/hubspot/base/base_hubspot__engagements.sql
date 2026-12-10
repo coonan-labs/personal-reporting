@@ -99,11 +99,16 @@ unique_engagements as (
 -- so a deletion tombstone (deleted_at = archive time, later than the live
 -- updated_at) wins the dedup. Deleted engagements are then filtered out
 -- below, so they never reach facts; a later live update restores the row.
+-- On an exact timestamp tie the live row wins (is_deleted asc): a
+-- tombstone only wins when its archive time is strictly later than the
+-- live update. The archived sweep used to stamp every live object with
+-- deleted_at = its updated_at (issue #195), and the old `is_deleted
+-- desc` tie-break picked those bogus tombstones, emptying the fact.
 
     {{ dbt_utils.deduplicate(
         relation='all_engagements',
         partition_by='engagement_id',
-        order_by='coalesce(deleted_at, updated_at) desc, coalesce(is_deleted, false) desc'
+        order_by='coalesce(deleted_at, updated_at) desc, coalesce(is_deleted, false) asc'
         )
     }}
 

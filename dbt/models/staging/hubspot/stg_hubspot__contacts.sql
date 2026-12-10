@@ -66,11 +66,17 @@ unique_contacts as (
 --          tombstone (deleted_at = archive time, later than the live
 --          updated_at) wins the dedup and the contact stays flagged deleted.
 --          A later live update (updated_at after deleted_at) restores it.
+--          On an exact timestamp tie the live row wins (is_deleted asc):
+--          a tombstone only wins when its archive time is strictly later
+--          than the live update. The archived sweep used to stamp every
+--          live object with deleted_at = its updated_at (issue #195), and
+--          the old `is_deleted desc` tie-break picked those bogus
+--          tombstones, flagging 75 of 76 contacts deleted.
 
     {{ dbt_utils.deduplicate(
         relation='contacts',
         partition_by='contact_id',
-        order_by='coalesce(deleted_at, updated_at) desc, coalesce(is_deleted, false) desc'
+        order_by='coalesce(deleted_at, updated_at) desc, coalesce(is_deleted, false) asc'
         )
     }}
 
