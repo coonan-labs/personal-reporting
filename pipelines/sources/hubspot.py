@@ -44,14 +44,33 @@ def iso_to_unix(iso_date: str) -> int:
     return int(dt.timestamp() * 1000)
 
 
+def is_archived(row: dict) -> bool:
+    """True only when HubSpot reports the object as archived.
+
+    The archived sweep must never tombstone a live object. The Search
+    endpoint silently ignores an `"archived": true` body field (its schema
+    has no such field), so a sweep built on Search returns live objects;
+    in December 2026 that tombstoned every live engagement (issue #195)
+    and emptied `fct_engagement`. The sweep now fetches from the GET list
+    endpoint with `archived=true`, and this filter is the defence-in-depth
+    guard: only rows HubSpot itself marks archived (the `archived` flag
+    or an `archivedAt` timestamp) pass through to `mark_archived`.
+    """
+    return row.get("archived") is True or bool(row.get("archivedAt"))
+
+
 def mark_archived(row: dict) -> dict:
     """Mark an archived HubSpot object as a deletion tombstone.
 
-    The archived list endpoint returns the object as it was at archive time.
-    The tombstone carries `_deleted`/`_deleted_at` and re-times `updatedAt`
-    to the archive moment, so dbt's "latest wins" dedup picks it over the
-    last live version. A later restore/re-update produces a live row with a
-    newer `updatedAt`, which naturally un-deletes it.
+    Only called for rows that passed `is_archived`, so the row carries
+    evidence of archival. The tombstone carries `_deleted`/`_deleted_at`
+    and re-times `updatedAt` to the archive moment, so dbt's "latest
+    wins" dedup picks it over the last live version. A later
+    restore/re-update produces a live row with a newer `updatedAt`,
+    which naturally un-deletes it. `archivedAt` is expected; the
+    `updatedAt` fallback covers a row that claims `archived: true`
+    without an archive timestamp, and the dbt tie-break prefers the
+    live row on an exact timestamp tie (issue #195).
     """
     archived_at = row.get("archivedAt") or row.get("updatedAt")
     return {
@@ -95,13 +114,17 @@ def hubspot_source(
             YYYY-MM-DD format. Defaults to None.
         capture_deletes (bool, optional): Emit an archived-sweep resource
             per object that writes deletion tombstones (`_deleted`,
-            `_deleted_at`) into the same raw table. The Search API never
-            returns archived objects, so without this a deleted record stays
-            visible forever. Defaults to True; disable in narrow live/e2e
-            windows so tests don't page all archives. Note: a selective run
-            via `with_resources("hubspot__contacts")` does NOT auto-include
-            the `hubspot__contacts_archived` sibling, so deletes are not
-            captured unless the archived resource is selected explicitly.
+            `_deleted_at`) into the same raw table. The GET list endpoint
+            with `archived=true` returns only archived objects; the sweep
+            filters on HubSpot's own `archived`/`archivedAt` markers before
+            tombstoning (issue #195: the Search endpoint silently ignores
+            an `archived` body field and returns live objects, which the
+            old sweep tombstoned). Defaults to True; disable in narrow
+            live/e2e windows so tests don't page all archives. Note: a
+            selective run via `with_resources("hubspot__contacts")` does
+            NOT auto-include the `hubspot__contacts_archived` sibling, so
+            deletes are not captured unless the archived resource is
+            selected explicitly.
 
     Yields:
         Generator[DltResource, None, None]: DLT resources configured for HubSpot
@@ -196,15 +219,22 @@ def hubspot_source(
         if capture_deletes:
             # The Search API never returns archived objects, so a second
             # sweep lists them and emits deletion tombstones into the same
-            # raw table. Use the Search endpoint (POST .../search) with
-            # `"archived": true` in the body — the GET list endpoint
-            # (GET /crm/v3/objects/{type}?archived=true) returns 400 for
-            # engagement objects (meetings, etc.). The filter is a broad
-            # GTE on the object's filter property from `initial_date`, so
-            # the sweep pages all archives on every run; for a personal
-            # CRM that is cheap. No `max_table_nesting` here on purpose:
-            # the resource must flatten `properties` exactly like the live
-            # resource.
+            # raw table. Fetch from the GET list endpoint with
+            # `archived=true` (the documented archived-objects feed); do
+            # NOT use the Search endpoint with `"archived": true` in the
+            # body — Search has no such field and silently ignores it,
+            # returning live objects that the sweep then tombstoned
+            # (issue #195: every live engagement, emptying
+            # `fct_engagement`). The `is_archived` filter is the second
+            # line of defence: only rows HubSpot marks archived pass
+            # through to `mark_archived`. The filter is a full sweep on
+            # every run (no date filter: the list endpoint has none), so
+            # it pages all archives; for a personal CRM that is cheap.
+            # No `max_table_nesting` here on purpose: the resource must
+            # flatten `properties` exactly like the live resource.
+            # Paginator note: HubSpot's paging cursor is the `after`
+            # query parameter; the paginator default is `cursor`, so it
+            # must be set explicitly.
             api_config["resources"].append(
                 {
                     "name": f"{resource_name}_archived",
@@ -213,29 +243,21 @@ def hubspot_source(
                         "_deleted": {"data_type": "bool"},
                         "_deleted_at": {"data_type": "timestamp"},
                     },
-                    "processing_steps": [{"map": mark_archived}],
+                    "processing_steps": [
+                        {"filter": is_archived},
+                        {"map": mark_archived},
+                    ],
                     "endpoint": {
-                        "path": f"crm/v3/objects/{hs_object['name']}/search",
-                        "method": "POST",
+                        "path": f"crm/v3/objects/{hs_object['name']}",
+                        "method": "GET",
                         "data_selector": "results",
-                        "json": {
+                        "params": {
                             "limit": 100,
-                            "properties": hs_object["properties"],
-                            "archived": True,
-                            "filterGroups": [
-                                {
-                                    "filters": [
-                                        {
-                                            "propertyName": hs_object["filter"],
-                                            "operator": "GTE",
-                                            "value": initial_date,
-                                        }
-                                    ]
-                                }
-                            ],
+                            "archived": "true",
+                            "properties": ",".join(hs_object["properties"]),
                         },
                         "paginator": JSONResponseCursorPaginator(
-                            cursor_path="paging.next.after", cursor_body_path="after"
+                            cursor_path="paging.next.after", cursor_param="after"
                         ),
                     },
                 }

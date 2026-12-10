@@ -12,7 +12,7 @@ import pytest
 from pytest import MonkeyPatch
 
 # local imports
-from pipelines.sources.hubspot import hubspot_source
+from pipelines.sources.hubspot import hubspot_source, is_archived, mark_archived
 from tests.unit.dlt.conftest import (
     pipeline_state,
     resolve_mock_path,
@@ -59,10 +59,6 @@ def mock_hs_apis(monkeypatch: MonkeyPatch, mock_responses) -> Callable:
 
     def search_callback(request, object: str):
         payload = json.loads(request.body)
-        # The archived sweep posts to the same /search endpoint with
-        # `"archived": true` in the body; return the archived fixture.
-        if payload.get("archived"):
-            return sample_response(f"hubspot__{object}-archived.json")
         after = payload.get("after")
         filters = payload["filterGroups"][0]["filters"]
         start_filter = next(f for f in filters if f["operator"] == "GTE")
@@ -82,14 +78,26 @@ def mock_hs_apis(monkeypatch: MonkeyPatch, mock_responses) -> Callable:
             return (200, {}, json.dumps({"total": 0, "results": []}))
         return sample_response(file_name)
 
-    def setup(endpoints=None):
+    def setup(endpoints=None, archived_overrides=None):
         """Nested function to only register mock endpoints for tests.
 
         Args:
             endpoints (list, optional): Specific endpoints to register. Defaults to None (all).
+            archived_overrides (dict, optional): Object name -> fixture file
+                served by the archived-sweep GET mock instead of the
+                default `hubspot__{object}-archived.json`.
         """
         if endpoints is None:
             endpoints = []
+        if archived_overrides is None:
+            archived_overrides = {}
+
+        def archived_callback(request, object: str):
+            # The archived sweep fetches the GET list endpoint with
+            # `archived=true`; return the archived fixture for the object
+            # (or the per-object override, used by the mixed-response test).
+            file_name = archived_overrides.get(object, f"hubspot__{object}-archived.json")
+            return sample_response(file_name)
 
         # Mock association endpoints for full pipeline only — individual resource
         # tests use with_resources() which does not fetch association child resources
@@ -101,15 +109,26 @@ def mock_hs_apis(monkeypatch: MonkeyPatch, mock_responses) -> Callable:
                 status=200,
             )
 
-        # Mock CRM search endpoints. The archived sweep posts to the same
-        # /search endpoint with `"archived": true` in the body, so the
-        # search callback serves both live and archived requests.
+        # Mock CRM search endpoints (live resources only). The archived
+        # sweep no longer posts to /search: it fetches the GET list
+        # endpoint with `archived=true` (issue #195 — Search silently
+        # ignores an `archived` body field and returns live objects).
         for obj in CRM_OBJECTS:
             if not endpoints or obj in endpoints:
                 mock_responses.add_callback(
                     mock_responses.POST,
                     BASE_URL + f"/crm/v3/objects/{obj}/search",
                     callback=lambda r, o=obj: search_callback(r, o),
+                    content_type="application/json",
+                )
+
+        # Mock archived-sweep GET list endpoints.
+        for obj in CRM_OBJECTS:
+            if not endpoints or f"{obj}_archived" in endpoints:
+                mock_responses.add_callback(
+                    mock_responses.GET,
+                    re.compile(BASE_URL + f"/crm/v3/objects/{obj}"),
+                    callback=lambda r, o=obj: archived_callback(r, o),
                     content_type="application/json",
                 )
 
@@ -526,3 +545,96 @@ def test_hubspot_archived_tombstone(mock_hs_apis, duckdb_pipeline):
         ]["incremental"]["updatedAt"]["last_value"]
         == expected_cursor
     )
+
+
+def test_is_archived_only_marks_archived_rows():
+    """The archived-sweep guard passes only rows HubSpot marks archived.
+
+    Regression test for issue #195: the old sweep tombstoned every row
+    the Search endpoint returned, and Search silently ignores an
+    `archived` body field, so every live engagement became a deletion
+    tombstone. A live row carries neither `archived: true` nor
+    `archivedAt`, so the guard must reject it; an archived row carries
+    both, and `mark_archived` must tombstone it at the archive time.
+    """
+    live_row = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archived": False,
+    }
+    live_row_no_flag = {"id": "82767429517", "updatedAt": "2025-12-28T11:15:47.055Z"}
+    archived_row = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archived": True,
+        "archivedAt": "2026-08-01T10:00:00.000Z",
+    }
+    archived_no_timestamp = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archived": True,
+    }
+    archived_at_only = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archivedAt": "2026-08-01T10:00:00.000Z",
+    }
+
+    assert is_archived(live_row) is False
+    assert is_archived(live_row_no_flag) is False
+    assert is_archived(archived_row) is True
+    assert is_archived(archived_no_timestamp) is True
+    assert is_archived(archived_at_only) is True
+
+    tombstone = mark_archived(archived_row)
+    assert tombstone["_deleted"] is True
+    assert tombstone["_deleted_at"] == "2026-08-01T10:00:00.000Z"
+    assert tombstone["updatedAt"] == "2026-08-01T10:00:00.000Z"
+
+    # A row that claims archived without an archive timestamp falls back
+    # to updatedAt; the dbt tie-break prefers the live row on an exact
+    # timestamp tie, so this can never delete a live row (issue #195).
+    fallback = mark_archived(archived_no_timestamp)
+    assert fallback["_deleted"] is True
+    assert fallback["_deleted_at"] == "2025-12-28T11:15:47.055Z"
+
+
+def test_archived_sweep_ignores_live_rows(mock_hs_apis, duckdb_pipeline):
+    """The archived sweep emits a tombstone only for the archived row.
+
+    Regression test for issue #195, end to end through the mocked API:
+    the sweep's GET list response mixes one archived contact with the
+    same contact's live row plus a second live-only contact (the shape
+    the Search-based sweep returned in production — every live object).
+    Only the archived row may become a tombstone; the live rows must
+    produce no rows at all. Under the old Search-based sweep both live
+    rows were tombstoned.
+    """
+    # GIVEN
+    # Serve the mixed archived fixture (1 archived + 2 live rows) from
+    # the archived-sweep GET endpoint.
+    mock_hs_apis(
+        endpoints=["contacts_archived"],
+        archived_overrides={"contacts": "hubspot__contacts-archived-mixed.json"},
+    )
+    dataset = duckdb_pipeline.dataset_name
+
+    # WHEN
+    # Run only the archived-sweep resource.
+    source = hubspot_source().with_resources("hubspot__contacts_archived")
+    info = duckdb_pipeline.run(source)
+
+    # THEN
+    assert info.first_run is True
+    assert info.has_failed_jobs is False
+
+    with duckdb_pipeline.sql_client() as client:
+        rows = client.execute_sql(
+            f"SELECT id, _deleted, _deleted_at FROM {dataset}.hubspot__contacts"
+        )
+    # Exactly one row: the tombstone for the archived contact. The live
+    # row for the same id and the live-only contact are filtered out.
+    assert len(rows) == 1
+    assert str(rows[0][0]) == "82767429517"
+    assert rows[0][1] is True
+    assert rows[0][2] == datetime(2026, 8, 1, 10, 0, 0, tzinfo=UTC)
