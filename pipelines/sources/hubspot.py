@@ -114,9 +114,14 @@ def hubspot_source(
             YYYY-MM-DD format. Defaults to None.
         capture_deletes (bool, optional): Emit an archived-sweep resource
             per object that writes deletion tombstones (`_deleted`,
-            `_deleted_at`) into the same raw table. The GET list endpoint
-            with `archived=true` returns only archived objects; the sweep
-            filters on HubSpot's own `archived`/`archivedAt` markers before
+            `_deleted_at`) into the same raw table — but only for objects
+            whose `archived_list_supported` flag is true in
+            `hs_config.yml`. The GET list endpoint with `archived=true`
+            returns only archived objects for standard CRM objects; it
+            400s for engagement objects (meetings, calls, communications,
+            tasks, notes), so those get no sweep resource at all — a
+            single 400 aborts the whole HubSpot load. The sweep filters
+            on HubSpot's own `archived`/`archivedAt` markers before
             tombstoning (issue #195: the Search endpoint silently ignores
             an `archived` body field and returns live objects, which the
             old sweep tombstoned). Defaults to True; disable in narrow
@@ -216,25 +221,39 @@ def hubspot_source(
 
         api_config["resources"].append(object_resource)
 
-        if capture_deletes:
+        if capture_deletes and hs_object.get("archived_list_supported", False):
             # The Search API never returns archived objects, so a second
             # sweep lists them and emits deletion tombstones into the same
-            # raw table. Fetch from the GET list endpoint with
-            # `archived=true` (the documented archived-objects feed); do
-            # NOT use the Search endpoint with `"archived": true` in the
-            # body — Search has no such field and silently ignores it,
-            # returning live objects that the sweep then tombstoned
-            # (issue #195: every live engagement, emptying
-            # `fct_engagement`). The `is_archived` filter is the second
-            # line of defence: only rows HubSpot marks archived pass
-            # through to `mark_archived`. The filter is a full sweep on
-            # every run (no date filter: the list endpoint has none), so
-            # it pages all archives; for a personal CRM that is cheap.
-            # No `max_table_nesting` here on purpose: the resource must
-            # flatten `properties` exactly like the live resource.
-            # Paginator note: HubSpot's paging cursor is the `after`
-            # query parameter; the paginator default is `cursor`, so it
-            # must be set explicitly.
+            # raw table — but only for object types whose GET list endpoint
+            # accepts `archived=true` (see `archived_list_supported` in
+            # hs_config.yml). HubSpot's list endpoint does not support
+            # listing archived engagement objects of any type: it answers
+            # 400 "Paging through deleted objects is not yet supported"
+            # (HubSpot staff, community thread 627505), and in Dec 2026
+            # the e2e run 48456972644 showed the meetings archived GET
+            # 400 while contacts and companies succeeded — one 400 aborts
+            # the whole HubSpot load, so engagement objects get no sweep
+            # resource instead of a failing one. Deleted engagements are
+            # still deactivated downstream: the fact's unwindowed
+            # deactivated branch marks target rows no longer in the live
+            # source as inactive. The flag defaults to False (fail
+            # closed): a future object with no flag gets no sweep, and a
+            # unit test fails if the flag is not declared explicitly.
+            # Fetch from the GET list endpoint with `archived=true` (the
+            # documented archived-objects feed); do NOT use the Search
+            # endpoint with `"archived": true` in the body — Search has
+            # no such field and silently ignores it, returning live
+            # objects that the sweep then tombstoned (issue #195: every
+            # live engagement, emptying `fct_engagement`). The
+            # `is_archived` filter is the second line of defence: only
+            # rows HubSpot marks archived pass through to `mark_archived`.
+            # The filter is a full sweep on every run (no date filter:
+            # the list endpoint has none), so it pages all archives; for
+            # a personal CRM that is cheap. No `max_table_nesting` here
+            # on purpose: the resource must flatten `properties` exactly
+            # like the live resource. Paginator note: HubSpot's paging
+            # cursor is the `after` query parameter; the paginator
+            # default is `cursor`, so it must be set explicitly.
             api_config["resources"].append(
                 {
                     "name": f"{resource_name}_archived",

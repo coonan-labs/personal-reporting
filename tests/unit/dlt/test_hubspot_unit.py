@@ -4,14 +4,17 @@ import os
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 import dlt
 
 # PyPI imports
 import pytest
+import yaml
 from pytest import MonkeyPatch
 
 # local imports
+from pipelines.sources import hubspot as hubspot_module
 from pipelines.sources.hubspot import hubspot_source, is_archived, mark_archived
 from tests.unit.dlt.conftest import (
     pipeline_state,
@@ -122,9 +125,20 @@ def mock_hs_apis(monkeypatch: MonkeyPatch, mock_responses) -> Callable:
                     content_type="application/json",
                 )
 
-        # Mock archived-sweep GET list endpoints.
+        # Mock archived-sweep GET list endpoints — only for objects whose
+        # config flag enables the sweep. Engagement objects get no
+        # archived resource, so their mock would never fire and the
+        # `responses` teardown assertion ("not all requests have been
+        # executed") would fail. Read the flag from hs_config.yml so the
+        # mock follows the same source of truth as the source itself.
+        with Path(hubspot_module.__file__).with_name("hs_config.yml").open("rb") as fp:
+            supported_archived = {
+                obj["name"]
+                for obj in yaml.safe_load(fp)["objects"]
+                if obj.get("archived_list_supported", False) is True
+            }
         for obj in CRM_OBJECTS:
-            if not endpoints or f"{obj}_archived" in endpoints:
+            if obj in supported_archived and (not endpoints or f"{obj}_archived" in endpoints):
                 mock_responses.add_callback(
                     mock_responses.GET,
                     re.compile(BASE_URL + f"/crm/v3/objects/{obj}"),
@@ -493,11 +507,14 @@ def test_hubspot_pipeline(mock_hs_apis, duckdb_pipeline):
         )
         assert len(companies_table) == 6
 
-        # Check meetings table (5 live rows + 1 archived tombstone)
+        # Check meetings table: 5 live rows, no archived tombstone — the
+        # GET list endpoint rejects `archived=true` for engagement
+        # objects (400), so meetings gets no archived sweep (PR #196
+        # follow-up; e2e run 48456972644). Under the old code this was 6.
         meetings_table = client.execute_sql(
             f"SELECT 1 FROM {dataset}.hubspot__meetings",
         )
-        assert len(meetings_table) == 6
+        assert len(meetings_table) == 5
 
 
 def test_hubspot_archived_tombstone(mock_hs_apis, duckdb_pipeline):
@@ -638,3 +655,69 @@ def test_archived_sweep_ignores_live_rows(mock_hs_apis, duckdb_pipeline):
     assert str(rows[0][0]) == "82767429517"
     assert rows[0][1] is True
     assert rows[0][2] == datetime(2026, 8, 1, 10, 0, 0, tzinfo=UTC)
+
+
+# Per-object archived-list support, as established Dec 2026: the GET list
+# endpoint accepts `archived=true` for standard CRM objects (contacts and
+# companies proven by e2e run 48456972644; deals and tickets are standard
+# objects, to be confirmed by the e2e run) and 400s for engagement
+# objects (meetings proven by the same run; calls, communications, tasks
+# and notes per HubSpot staff confirmation that the endpoint "doesn't
+# support listing archived engagement objects of any type").
+ARCHIVED_LIST_SUPPORT = {
+    "contacts": True,
+    "companies": True,
+    "meetings": False,
+    "calls": False,
+    "communications": False,
+    "tasks": False,
+    "notes": False,
+    "deals": True,
+    "tickets": True,
+}
+
+
+def test_archived_sweep_only_for_supported_objects(monkeypatch):
+    """The archived sweep exists only for objects that support it.
+
+    Regression test for the PR #196 CI failure (e2e run 48456972644):
+    the GET list endpoint with `archived=true` 400s for meetings while
+    contacts and companies succeed, so the sweep must be config-driven
+    per object type instead of assuming one method works for all. Under
+    the old code every object got an `_archived` resource — including
+    meetings, which is the 400 that aborted the whole HubSpot load. The
+    flag lives in hs_config.yml (`archived_list_supported`); this test
+    reads the source resources, not the config, so it fails if the gate
+    is removed even when the config is right.
+    """
+    monkeypatch.setenv("SOURCES__HUBSPOT__API_KEY", "dummy_api_key")
+    source = hubspot_source()
+    resources = set(source.resources)
+    for obj, supported in ARCHIVED_LIST_SUPPORT.items():
+        if supported:
+            assert f"hubspot__{obj}_archived" in resources, f"{obj} must have an archived sweep"
+        else:
+            assert f"hubspot__{obj}_archived" not in resources, (
+                f"{obj} must not have an archived sweep"
+            )
+
+
+def test_hs_config_declares_archived_list_support():
+    """Every object in hs_config.yml declares `archived_list_supported`.
+
+    The flag defaults to no sweep (fail closed), so an object added
+    without the flag would silently lose delete capture. This fails
+    loudly in unit tests instead: declare support explicitly per object,
+    with the evidence in the config comment.
+    """
+    config_path = Path(hubspot_module.__file__).with_name("hs_config.yml")
+    with config_path.open("rb") as fp:
+        hs_config = yaml.safe_load(fp)
+    for hs_object in hs_config["objects"]:
+        assert isinstance(hs_object.get("archived_list_supported"), bool), (
+            f"{hs_object['name']} must declare archived_list_supported explicitly"
+        )
+    assert {o["name"] for o in hs_config["objects"]} == set(ARCHIVED_LIST_SUPPORT), (
+        "config objects and ARCHIVED_LIST_SUPPORT drifted apart — "
+        "update the matrix and its evidence together"
+    )
