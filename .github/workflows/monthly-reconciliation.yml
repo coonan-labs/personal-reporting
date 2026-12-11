@@ -4,9 +4,13 @@ name: monthly-reconciliation
 #
 # Notion and Google Health have no read-side delete feed, so deletions in
 # those sources are only picked up by a periodic full refresh
-# (truncate-and-load). HubSpot is NOT refreshed here: its deletes are
-# captured continuously by the archived sweep (Phase 1), so a monthly full
-# refresh would only re-page all archives.
+# (truncate-and-load). HubSpot's archived sweep (Phase 1) captures
+# deletions continuously for contacts and companies, but the GET list
+# endpoint 400s for engagement objects, so engagement deletions are
+# only picked up by a full refresh too — HubSpot is refreshed here
+# (drop_data) for that reason (PR #196, rev-3). The refresh also
+# re-pages the contacts/companies archives and clears the accumulated
+# raw tombstone rows, which is the bound on sweep growth.
 #
 # Runs on the first Sunday of each month at 02:00 UTC. GitHub Actions cron
 # cannot express "first Sunday" directly, so the schedule fires every
@@ -127,6 +131,16 @@ jobs:
           op run --environment "$OP_ENVIRONMENT_ID" -- \
             env DBT_TARGET="$DBT_TARGET" DBT_SCHEMA="$DBT_SCHEMA" RAW_SCHEMA="$RAW_SCHEMA" \
             mise run pipeline -- google_health --full
+
+      - name: run hubspot pipeline --full (${{ env.DBT_TARGET }})
+        if: steps.first_sunday.outputs.run == 'true'
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+        run: |
+          op run --environment "$OP_ENVIRONMENT_ID" -- \
+            env DBT_TARGET="$DBT_TARGET" DBT_SCHEMA="$DBT_SCHEMA" RAW_SCHEMA="$RAW_SCHEMA" \
+            mise run pipeline -- hubspot --full
 
       - name: run dbt source freshness (${{ env.DBT_TARGET }})
         if: steps.first_sunday.outputs.run == 'true'
