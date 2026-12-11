@@ -5,6 +5,7 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import dlt
 
@@ -99,7 +100,18 @@ def mock_hs_apis(monkeypatch: MonkeyPatch, mock_responses) -> Callable:
             # The archived sweep fetches the GET list endpoint with
             # `archived=true`; return the archived fixture for the object
             # (or the per-object override, used by the mixed-response test).
+            # Honor the paginator's `after` cursor: a paged fixture serves
+            # its second page from the page-1 name with `-page2` before
+            # `.json` (e.g. `hubspot__contacts-archived-paged-page2.json`).
+            # Single-page fixtures carry no paging cursor, so the paginator
+            # never sends `after` for them and this branch never fires.
             file_name = archived_overrides.get(object, f"hubspot__{object}-archived.json")
+            after = parse_qs(urlparse(request.url).query).get("after", [None])[0]
+            if after is not None:
+                page2_name = file_name.replace(".json", "-page2.json")
+                if os.path.exists(resolve_mock_path(page2_name)):
+                    return sample_response(page2_name)
+                return (200, {}, json.dumps({"total": 0, "results": []}))
             return sample_response(file_name)
 
         # Mock association endpoints for full pipeline only — individual resource
@@ -596,12 +608,21 @@ def test_is_archived_only_marks_archived_rows():
         "updatedAt": "2025-12-28T11:15:47.055Z",
         "archivedAt": "2026-08-01T10:00:00.000Z",
     }
+    # A truthy non-boolean archived marker still counts: the guard is
+    # deliberately forgiving here, since missing a deletion is safe and
+    # tombstoning a live row is not.
+    archived_truthy = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archived": 1,
+    }
 
     assert is_archived(live_row) is False
     assert is_archived(live_row_no_flag) is False
     assert is_archived(archived_row) is True
     assert is_archived(archived_no_timestamp) is True
     assert is_archived(archived_at_only) is True
+    assert is_archived(archived_truthy) is True
 
     tombstone = mark_archived(archived_row)
     assert tombstone["_deleted"] is True
@@ -657,13 +678,59 @@ def test_archived_sweep_ignores_live_rows(mock_hs_apis, duckdb_pipeline):
     assert rows[0][2] == datetime(2026, 8, 1, 10, 0, 0, tzinfo=UTC)
 
 
+def test_archived_sweep_paginates(mock_hs_apis, duckdb_pipeline):
+    """The archived sweep follows the list endpoint's paging cursor.
+
+    Regression coverage for the exact gap behind issue #195: the sweep's
+    endpoint/paginator pair (`cursor_path="paging.next.after"`,
+    `cursor_param="after"`) was never exercised at unit level — the
+    archived fixtures are single-page and the mock ignored `after`, so a
+    two-page fixture would have looped forever in the old mock. The
+    paged fixture serves one archived contact per page; both tombstones
+    must land.
+    """
+    # GIVEN
+    # Serve the two-page archived fixture from the archived-sweep GET
+    # endpoint; the mock honors `after` and serves the second page.
+    mock_hs_apis(
+        endpoints=["contacts_archived"],
+        archived_overrides={"contacts": "hubspot__contacts-archived-paged.json"},
+    )
+    dataset = duckdb_pipeline.dataset_name
+
+    # WHEN
+    # Run only the archived-sweep resource.
+    source = hubspot_source().with_resources("hubspot__contacts_archived")
+    info = duckdb_pipeline.run(source)
+
+    # THEN
+    assert info.first_run is True
+    assert info.has_failed_jobs is False
+
+    with duckdb_pipeline.sql_client() as client:
+        rows = client.execute_sql(
+            f"SELECT id, _deleted, _deleted_at FROM {dataset}.hubspot__contacts ORDER BY id"
+        )
+    # One tombstone per page: the page-1 contact and the page-2 contact.
+    assert len(rows) == 2
+    assert str(rows[0][0]) == "82767429517"
+    assert rows[0][1] is True
+    assert rows[0][2] == datetime(2026, 8, 1, 10, 0, 0, tzinfo=UTC)
+    assert str(rows[1][0]) == "82785560192"
+    assert rows[1][1] is True
+    assert rows[1][2] == datetime(2026, 8, 2, 10, 0, 0, tzinfo=UTC)
+
+
 # Per-object archived-list support, as established Dec 2026: the GET list
 # endpoint accepts `archived=true` for standard CRM objects (contacts and
-# companies proven by e2e run 48456972644; deals and tickets are standard
-# objects, to be confirmed by the e2e run) and 400s for engagement
+# companies proven by e2e run 48456972644) and 400s for engagement
 # objects (meetings proven by the same run; calls, communications, tasks
 # and notes per HubSpot staff confirmation that the endpoint "doesn't
-# support listing archived engagement objects of any type").
+# support listing archived engagement objects of any type"). Deals and
+# tickets are standard objects, but their archived GET was never
+# exercised — that e2e run aborted at meetings before reaching them —
+# so they are gated off (fail closed) until an e2e run proves them; a
+# single 400 aborts the whole HubSpot load.
 ARCHIVED_LIST_SUPPORT = {
     "contacts": True,
     "companies": True,
@@ -672,8 +739,8 @@ ARCHIVED_LIST_SUPPORT = {
     "communications": False,
     "tasks": False,
     "notes": False,
-    "deals": True,
-    "tickets": True,
+    "deals": False,
+    "tickets": False,
 }
 
 

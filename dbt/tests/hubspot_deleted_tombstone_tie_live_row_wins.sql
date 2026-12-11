@@ -11,11 +11,18 @@
 -- in base_hubspot__engagements and a tied contact or company row must
 -- survive unflagged in its staging model. Genuinely deleted engagements
 -- (deleted_at strictly later than the live updated_at) are still
--- excluded from base. Returns rows only when a model disagrees.
+-- excluded from base, and genuinely deleted contacts/companies stay
+-- flagged deleted in staging — both are asserted, not just claimed.
+-- Returns rows only when a model disagrees.
 --
 -- The tie rows live in the mock fixtures: meetings id 999000000001,
 -- contacts id 999000000002, companies id 999000000003. Each has a live
--- row and a tombstone row with _deleted_at = the live updated_at.
+-- row and a tombstone row with _deleted_at = the live updated_at. The
+-- genuine tombstones are meetings id 108304122119, contacts id
+-- 82915253677, companies id 26705539111. All crafted rows carry a
+-- GAPFIX- _dlt_id so fixture regeneration preserves them (a unit test
+-- in test_export_mock_seeds.py enforces this); if the tie rows vanish
+-- anyway, the no-tied-* guards below fail instead of passing vacuously.
 
 with raw_engagements as (
     select
@@ -102,6 +109,38 @@ flagged_tied_companies as (
 empty_base as (
     select count(*) as row_count
     from {{ ref('base_hubspot__engagements') }}
+),
+
+no_tied_engagements as (
+    select count(*) as row_count from tied_engagements
+),
+
+no_tied_contacts as (
+    select count(*) as row_count from tied_contacts
+),
+
+no_tied_companies as (
+    select count(*) as row_count from tied_companies
+),
+
+genuine_tombstone_engagement_present as (
+    select engagement_id
+    from {{ ref('base_hubspot__engagements') }}
+    where cast(engagement_id as varchar) = '108304122119'
+),
+
+genuine_tombstone_contact_ok as (
+    select count(*) as row_count
+    from {{ ref('stg_hubspot__contacts') }}
+    where cast(contact_id as varchar) = '82915253677'
+        and coalesce(is_deleted, false)
+),
+
+genuine_tombstone_company_ok as (
+    select count(*) as row_count
+    from {{ ref('stg_hubspot__companies') }}
+    where cast(company_id as varchar) = '26705539111'
+        and coalesce(is_deleted, false)
 )
 
 select
@@ -123,3 +162,33 @@ select
     'base_hubspot__engagements is empty',
     '0 rows'
 where (select empty_base.row_count from empty_base) = 0
+union all
+select
+    'no tied engagement fixtures',
+    '0'
+where (select no_tied_engagements.row_count from no_tied_engagements) = 0
+union all
+select
+    'no tied contact fixtures',
+    '0'
+where (select no_tied_contacts.row_count from no_tied_contacts) = 0
+union all
+select
+    'no tied company fixtures',
+    '0'
+where (select no_tied_companies.row_count from no_tied_companies) = 0
+union all
+select
+    'genuinely deleted engagement still in base',
+    cast(engagement_id as varchar)
+from genuine_tombstone_engagement_present
+union all
+select
+    'genuine tombstone contact not flagged deleted',
+    '82915253677'
+where (select genuine_tombstone_contact_ok.row_count from genuine_tombstone_contact_ok) = 0
+union all
+select
+    'genuine tombstone company not flagged deleted',
+    '26705539111'
+where (select genuine_tombstone_company_ok.row_count from genuine_tombstone_company_ok) = 0

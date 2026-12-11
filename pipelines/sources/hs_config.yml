@@ -8,8 +8,12 @@
 # 400 "Paging through deleted objects is not yet supported" (confirmed
 # by HubSpot staff, community thread 627505; in Dec 2026 the e2e run
 # 48456972644 showed the meetings archived GET 400 while contacts and
-# companies succeeded). The archived sweep is therefore only created
-# for objects with this flag true; engagement objects get no sweep.
+# companies succeeded). Deals and tickets are standard objects, but
+# their archived GET was never exercised — that e2e run aborted at
+# meetings before reaching them — so they stay false (fail closed)
+# until an e2e run proves them; a single 400 aborts the whole
+# HubSpot load. The archived sweep is therefore only created for
+# objects with this flag true; engagement objects get no sweep.
 # Deleted engagements are still deactivated: the fact's unwindowed
 # deactivated branch marks target rows no longer in the live source
 # as inactive, so the raw layer simply carries no tombstone for them.
@@ -98,7 +102,7 @@ objects:
       - hs_engagement_source
   - name: deals
     filter: hs_lastmodifieddate
-    archived_list_supported: true
+    archived_list_supported: false
     associations:
       - contacts
     properties:
@@ -117,7 +121,7 @@ objects:
       - hs_lastmodifieddate
   - name: tickets
     filter: hs_lastmodifieddate
-    archived_list_supported: true
+    archived_list_supported: false
     associations:
       - contacts
     properties:

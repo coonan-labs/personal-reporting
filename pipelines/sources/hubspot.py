@@ -56,7 +56,7 @@ def is_archived(row: dict) -> bool:
     guard: only rows HubSpot itself marks archived (the `archived` flag
     or an `archivedAt` timestamp) pass through to `mark_archived`.
     """
-    return row.get("archived") is True or bool(row.get("archivedAt"))
+    return bool(row.get("archived")) or bool(row.get("archivedAt"))
 
 
 def mark_archived(row: dict) -> dict:
@@ -249,15 +249,22 @@ def hubspot_source(
             # rows HubSpot marks archived pass through to `mark_archived`.
             # The filter is a full sweep on every run (no date filter:
             # the list endpoint has none), so it pages all archives; for
-            # a personal CRM that is cheap. No `max_table_nesting` here
-            # on purpose: the resource must flatten `properties` exactly
-            # like the live resource. Paginator note: HubSpot's paging
-            # cursor is the `after` query parameter; the paginator
-            # default is `cursor`, so it must be set explicitly.
+            # a personal CRM that is cheap. It re-appends every tombstone
+            # on every run, so raw tombstone rows accumulate — bounded by
+            # the monthly full refresh, which drops and reloads the raw
+            # tables. No `max_table_nesting` here on purpose: the
+            # resource must flatten `properties` exactly like the live
+            # resource. Paginator note: HubSpot's paging cursor is the
+            # `after` query parameter; the paginator default is `cursor`,
+            # so it must be set explicitly.
             api_config["resources"].append(
                 {
                     "name": f"{resource_name}_archived",
                     "table_name": resource_name,
+                    # No write_disposition/primary_key on purpose: the
+                    # resource inherits append, and dbt dedups tombstones
+                    # by id and timestamp downstream — the sweep only
+                    # ever adds rows, never updates them in place.
                     "columns": {
                         "_deleted": {"data_type": "bool"},
                         "_deleted_at": {"data_type": "timestamp"},

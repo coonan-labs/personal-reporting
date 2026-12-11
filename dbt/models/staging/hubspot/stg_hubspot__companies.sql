@@ -75,11 +75,19 @@ unique_companies as (
 --          live object with deleted_at = its updated_at (issue #195), and
 --          the old `is_deleted desc` tie-break picked those bogus
 --          tombstones (36 of 55 raw companies flagged deleted).
+--          Caveat: this model's updated_at is
+--          properties__hs_lastmodifieddate, while the bogus tombstone's
+--          deleted_at came from top-level updatedAt — the tie rescue for
+--          pre-existing bogus tombstones holds only if those two are
+--          equal. The fixtures set them equal and prod evidence suggests
+--          it held, but verify post-deploy; the full refresh clears the
+--          bogus tombstones anyway, so this only matters before that
+--          refresh lands.
 
     {{ dbt_utils.deduplicate(
         relation='companies',
         partition_by='company_id',
-        order_by='coalesce(deleted_at, updated_at) desc, coalesce(is_deleted, false) asc'
+        order_by='coalesce(deleted_at, updated_at) desc, is_deleted asc'
         )
     }}
 
