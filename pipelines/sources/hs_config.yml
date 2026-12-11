@@ -20,6 +20,9 @@
 # the fact's unwindowed source_keys and the deactivated branch never
 # fires. Engagement deletions are captured only by the monthly full
 # refresh (monthly-reconciliation refreshes HubSpot with drop_data).
+# Sweep tombstones carry `_from_archive_feed` so the dbt dedup can
+# prefer them deterministically on timestamp ties (rev-4); see
+# `mark_archived` in hubspot.py.
 # Every object must declare the flag explicitly (a unit test enforces
 # this) — a new object defaults to no sweep rather than failing the
 # whole HubSpot load with a 400.

@@ -17,6 +17,7 @@ from pytest import MonkeyPatch
 # local imports
 from pipelines.sources import hubspot as hubspot_module
 from pipelines.sources.hubspot import (
+    check_archived_sweep_counts,
     get_sweep_counts,
     hubspot_source,
     is_archived,
@@ -566,13 +567,17 @@ def test_hubspot_archived_tombstone(mock_hs_apis, duckdb_pipeline):
     # flagged deleted with the archived timestamp.
     with duckdb_pipeline.sql_client() as client:
         tombstones = client.execute_sql(
-            f"SELECT _deleted, _deleted_at FROM {dataset}.hubspot__contacts "
+            f"SELECT _deleted, _deleted_at, _from_archive_feed "
+            f"FROM {dataset}.hubspot__contacts "
             "WHERE id = 82767429517 AND _deleted = true"
         )
     assert len(tombstones) == 1
     assert tombstones[0][0] is True
     # dlt stores the ISO8601 "Z" timestamp as a timezone-aware UTC datetime.
     assert tombstones[0][1] == datetime(2026, 8, 1, 10, 0, 0, tzinfo=UTC)
+    # The tombstone carries the archive-feed marker (rev-4) so the dbt
+    # dedup prefers it deterministically on timestamp ties.
+    assert tombstones[0][2] is True
 
     # The live incremental cursor is the max live updatedAt, unchanged by
     # the archived sweep (whose rows carry updatedAt = archivedAt).
@@ -641,6 +646,24 @@ def test_is_archived_only_marks_archived_rows():
         "updatedAt": "2025-12-28T11:15:47.055Z",
         "archived": "false",
     }
+    # archivedAt is validated the same way (rev-4): a sentinel or
+    # unparseable value does not count, so a shape change misses the
+    # deletion instead of tombstoning a live row.
+    archived_at_sentinel = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archivedAt": "0001-01-01T00:00:00Z",
+    }
+    archived_at_garbage = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archivedAt": "not-a-timestamp",
+    }
+    archived_at_number = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archivedAt": 1754006400000,
+    }
 
     assert is_archived(live_row) is False
     assert is_archived(live_row_no_flag) is False
@@ -650,18 +673,26 @@ def test_is_archived_only_marks_archived_rows():
     assert is_archived(archived_truthy_number) is False
     assert is_archived(archived_string_true) is True
     assert is_archived(archived_string_false) is False
+    assert is_archived(archived_at_sentinel) is False
+    assert is_archived(archived_at_garbage) is False
+    assert is_archived(archived_at_number) is False
 
     tombstone = mark_archived(archived_row)
     assert tombstone["_deleted"] is True
     assert tombstone["_deleted_at"] == "2026-08-01T10:00:00.000Z"
     assert tombstone["updatedAt"] == "2026-08-01T10:00:00.000Z"
+    # The archive-feed marker (rev-4) is what lets the dbt dedup prefer
+    # this tombstone deterministically on a timestamp tie.
+    assert tombstone["_from_archive_feed"] is True
 
     # A row that claims archived without an archive timestamp falls back
-    # to updatedAt; the dbt tie-break prefers the live row on an exact
-    # timestamp tie, so this can never delete a live row (issue #195).
+    # to updatedAt. It still carries the marker, so it wins ties; the
+    # safety against tombstoning a live row is the is_archived guard
+    # above (the row claimed archived: true), not the tie-break.
     fallback = mark_archived(archived_no_timestamp)
     assert fallback["_deleted"] is True
     assert fallback["_deleted_at"] == "2025-12-28T11:15:47.055Z"
+    assert fallback["_from_archive_feed"] is True
 
 
 def test_archived_sweep_ignores_live_rows(mock_hs_apis, duckdb_pipeline):
@@ -754,8 +785,9 @@ def test_archived_sweep_counts_seen_kept_dropped(mock_hs_apis, duckdb_pipeline):
     Regression coverage for rev-3: if HubSpot changes the archived
     response shape so `is_archived` drops every row, the sweep emits
     zero tombstones and the pipeline still succeeds — a silent no-op.
-    The per-object counts (logged after the run via the runner's
-    post-run hook) make that visible: seen > 0 with kept == 0 warns.
+    The per-object counts (checked after the run via the runner's
+    post-run hook) make that fail loudly: seen > 0 with kept == 0
+    raises (rev-4).
     The mixed fixture has 1 archived + 2 live rows, so the counts must
     be seen=3, kept=1, dropped=2.
     """
@@ -782,8 +814,8 @@ def test_archived_sweep_counts_seen_kept_dropped(mock_hs_apis, duckdb_pipeline):
 def test_archived_sweep_counts_empty_when_no_archived_rows(mock_hs_apis, duckdb_pipeline):
     """A sweep that sees no rows logs seen=0 (no archived objects).
 
-    The no-op warning fires only when seen > 0 and kept == 0, so a
-    run with genuinely no archived objects of a type must not warn —
+    The fail-loud check fires only when seen > 0 and kept == 0, so a
+    run with genuinely no archived objects of a type must not raise —
     the counts are all zero and the log stays at info level. The
     empty archived fixture serves zero results.
     """
@@ -805,6 +837,29 @@ def test_archived_sweep_counts_empty_when_no_archived_rows(mock_hs_apis, duckdb_
         "kept": 0,
         "dropped": 0,
     }
+
+
+def test_check_archived_sweep_counts_raises_when_guard_drops_everything():
+    """The post-run check fails loudly when the guard dropped all rows.
+
+    Rev-4: rev-3 only warned, so a HubSpot archived-response shape
+    change would silently turn delete capture off with CI green. The
+    check now raises when an object saw rows but kept none. A quiet
+    window (seen == 0, nothing archived) and a healthy sweep
+    (kept > 0) must not raise.
+    """
+    reset_sweep_counts()
+    hubspot_module._SWEEP_COUNTS["contacts"] = {"seen": 3, "kept": 0, "dropped": 3}
+    with pytest.raises(RuntimeError, match="contacts"):
+        check_archived_sweep_counts()
+
+    hubspot_module._SWEEP_COUNTS["contacts"] = {"seen": 0, "kept": 0, "dropped": 0}
+    check_archived_sweep_counts()
+
+    hubspot_module._SWEEP_COUNTS["contacts"] = {"seen": 3, "kept": 1, "dropped": 2}
+    check_archived_sweep_counts()
+
+    reset_sweep_counts()
 
 
 # Per-object archived-list support, as established Dec 2026: the GET list

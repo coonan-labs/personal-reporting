@@ -26,7 +26,7 @@ from pipelines.sources.google_health import (
     get_google_health_token,
     google_health_source,
 )
-from pipelines.sources.hubspot import hubspot_source, log_archived_sweep_counts
+from pipelines.sources.hubspot import check_archived_sweep_counts, hubspot_source
 from pipelines.sources.notion import notion_source
 from pipelines.targets import validate_ingestion_target
 
@@ -45,8 +45,9 @@ class PipelineConfig:
     supports_direct_token: bool = False
     source_kwargs: dict | None = None
     # Optional no-arg hook run after `pipeline.run()` returns (e.g. the
-    # HubSpot archived-sweep counts log, which must fire after the sweep
-    # has actually executed, not at source-creation time).
+    # HubSpot archived-sweep counts check, which must fire after the
+    # sweep has actually executed, not at source-creation time; it
+    # raises if the sweep guard dropped every row).
     post_run_hook: Callable[[], None] | None = None
 
 
@@ -63,7 +64,7 @@ PIPELINE_CONFIG: dict[str, PipelineConfig] = {
         pipeline_name="hubspot_crm_pipeline",
         display_name="HubSpot CRM",
         required_secret_keys=["sources.hubspot.api_key"],
-        post_run_hook=log_archived_sweep_counts,
+        post_run_hook=check_archived_sweep_counts,
     ),
     "google_health": PipelineConfig(
         source_factory=google_health_source,

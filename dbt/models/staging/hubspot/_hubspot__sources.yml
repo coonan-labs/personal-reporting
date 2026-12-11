@@ -62,6 +62,12 @@ sources:
               Timestamp the company was archived in HubSpot, from the
               archived sweep tombstone. Null for live companies (issue #43).
             data_type: timestamp
+          - name: _from_archive_feed
+            description: >
+              True only on tombstones emitted by the archived sweep
+              (rev-4); null/false on live rows and on legacy bogus
+              tombstones. The dedup prefers marked rows on ties.
+            data_type: boolean
       - name: contacts
         identifier: hubspot__contacts
         description: Raw contact data from the HubSpot CRM.
@@ -99,6 +105,12 @@ sources:
               Timestamp the contact was archived in HubSpot, from the
               archived sweep tombstone. Null for live contacts (issue #43).
             data_type: timestamp
+          - name: _from_archive_feed
+            description: >
+              True only on tombstones emitted by the archived sweep
+              (rev-4); null/false on live rows and on legacy bogus
+              tombstones. The dedup prefers marked rows on ties.
+            data_type: boolean
       - name: meetings
         identifier: hubspot__meetings
         description: Raw meeting engagement data from HubSpot CRM.
@@ -134,6 +146,12 @@ sources:
               Timestamp the meeting was archived in HubSpot, from the
               archived sweep tombstone. Null for live meetings (issue #43).
             data_type: timestamp
+          - name: _from_archive_feed
+            description: >
+              True only on tombstones emitted by the archived sweep
+              (rev-4); null/false on live rows and on legacy bogus
+              tombstones. The dedup prefers marked rows on ties.
+            data_type: boolean
       - name: meetings_to_contacts
         identifier: hubspot__meetings_to_contacts
         description: Association table between meetings and contacts.
@@ -181,6 +199,12 @@ sources:
               Timestamp the call was archived in HubSpot, from the archived
               sweep tombstone. Null for live calls (issue #43).
             data_type: timestamp
+          - name: _from_archive_feed
+            description: >
+              True only on tombstones emitted by the archived sweep
+              (rev-4); null/false on live rows and on legacy bogus
+              tombstones. The dedup prefers marked rows on ties.
+            data_type: boolean
       - name: calls_to_contacts
         identifier: hubspot__calls_to_contacts
         description: Association table between calls and contacts.
@@ -236,6 +260,12 @@ sources:
               archived sweep tombstone. Null for live communications
               (issue #43).
             data_type: timestamp
+          - name: _from_archive_feed
+            description: >
+              True only on tombstones emitted by the archived sweep
+              (rev-4); null/false on live rows and on legacy bogus
+              tombstones. The dedup prefers marked rows on ties.
+            data_type: boolean
       - name: communications_to_contacts
         identifier: hubspot__communications_to_contacts
         description: Association table between communications and contacts.

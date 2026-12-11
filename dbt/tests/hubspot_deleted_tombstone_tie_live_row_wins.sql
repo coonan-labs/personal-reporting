@@ -7,46 +7,55 @@
 
 -- A bogus tombstone carries deleted_at = the live row's updated_at (the
 -- archived sweep used to stamp every live object, issue #195). The dedup
--- tie-break must prefer the live row, so a tied engagement must survive
--- in base_hubspot__engagements and a tied contact or company row must
--- survive unflagged in its staging model. Genuinely deleted engagements
--- (deleted_at strictly later than the live updated_at) are still
--- excluded from base, and genuinely deleted contacts/companies stay
--- flagged deleted in staging — both are asserted, not just claimed.
+-- tie-break must prefer the live row over an unmarked tombstone, so a
+-- tied engagement must survive in base_hubspot__engagements and a tied
+-- contact or company row must survive unflagged in its staging model.
+-- A genuine tombstone from the archived sweep carries
+-- _from_archive_feed (rev-4) and must win the same tie, flagging the
+-- contact/company deleted. Genuinely deleted engagements (deleted_at
+-- strictly later than the live updated_at) are still excluded from
+-- base, and genuinely deleted contacts/companies stay flagged deleted
+-- in staging — all asserted, not just claimed.
 -- Contact/company ties are detected on the property timestamp
 -- (properties__lastmodifieddate / properties__hs_lastmodifieddate),
 -- the column the staging models order by — not on the raw top-level
 -- updated_at (rev-3). Returns rows only when a model disagrees.
 --
 -- The tie rows live in the mock fixtures: meetings id 999000000001,
--- contacts id 999000000002, companies id 999000000003. Each has a live
--- row and a tombstone row with _deleted_at = the live updated_at. The
--- genuine tombstones are meetings id 108304122119, contacts id
--- 82915253677, companies id 26705539111. All crafted rows carry a
--- GAPFIX- _dlt_id so fixture regeneration preserves them (a unit test
--- in test_export_mock_seeds.py enforces this); if the tie rows vanish
--- anyway, the no-tied-* guards below fail instead of passing vacuously.
+-- contacts id 999000000002, companies id 999000000003 (unmarked bogus
+-- ties), and contacts id 999000000012, companies id 999000000013
+-- (marked genuine ties). Each has a live row and a tombstone row with
+-- _deleted_at = the live updated_at. The genuine tombstones are
+-- meetings id 108304122119, contacts id 82915253677, companies id
+-- 26705539111. All crafted rows carry a GAPFIX- _dlt_id so fixture
+-- regeneration preserves them (a unit test in
+-- test_export_mock_seeds.py enforces this); if the tie rows vanish
+-- anyway, the no-tied-* guards below fail instead of passing
+-- vacuously.
 
 with raw_engagements as (
     select
         id,
         updated_at,
         _deleted,
-        _deleted_at
+        _deleted_at,
+        _from_archive_feed
     from {{ source('hubspot', 'meetings') }}
     union all
     select
         id,
         updated_at,
         _deleted,
-        _deleted_at
+        _deleted_at,
+        _from_archive_feed
     from {{ source('hubspot', 'calls') }}
     union all
     select
         id,
         updated_at,
         _deleted,
-        _deleted_at
+        _deleted_at,
+        _from_archive_feed
     from {{ source('hubspot', 'communications') }}
 ),
 
@@ -58,6 +67,7 @@ tied_engagements as (
     inner join raw_engagements as tomb
         on live.id = tomb.id
         and coalesce(tomb._deleted, false)
+        and not coalesce(tomb._from_archive_feed, false)
         and cast(live.updated_at as timestamp)
             = cast(tomb._deleted_at as timestamp)
     where not coalesce(live._deleted, false)
@@ -83,9 +93,33 @@ tied_contacts as (
     inner join {{ source('hubspot', 'contacts') }} as tomb
         on live.id = tomb.id
         and coalesce(tomb._deleted, false)
+        and not coalesce(tomb._from_archive_feed, false)
         and cast(live.properties__lastmodifieddate as timestamp)
             = cast(tomb._deleted_at as timestamp)
     where not coalesce(live._deleted, false)
+),
+
+marked_tied_contacts as (
+    -- Same tie, but the tombstone carries the archive-feed marker
+    -- (rev-4): it is a genuine deletion and must win the tie.
+    select live.id as contact_id
+    from {{ source('hubspot', 'contacts') }} as live
+    inner join {{ source('hubspot', 'contacts') }} as tomb
+        on live.id = tomb.id
+        and coalesce(tomb._deleted, false)
+        and coalesce(tomb._from_archive_feed, false)
+        and cast(live.properties__lastmodifieddate as timestamp)
+            = cast(tomb._deleted_at as timestamp)
+    where not coalesce(live._deleted, false)
+),
+
+unflagged_marked_tied_contacts as (
+    select marked_tied_contacts.contact_id
+    from marked_tied_contacts
+    left join {{ ref('stg_hubspot__contacts') }} as stg
+        on marked_tied_contacts.contact_id = stg.contact_id
+        and coalesce(stg.is_deleted, false)
+    where stg.contact_id is null
 ),
 
 flagged_tied_contacts as (
@@ -105,9 +139,33 @@ tied_companies as (
     inner join {{ source('hubspot', 'companies') }} as tomb
         on live.id = tomb.id
         and coalesce(tomb._deleted, false)
+        and not coalesce(tomb._from_archive_feed, false)
         and cast(live.properties__hs_lastmodifieddate as timestamp)
             = cast(tomb._deleted_at as timestamp)
     where not coalesce(live._deleted, false)
+),
+
+marked_tied_companies as (
+    -- Same tie, but the tombstone carries the archive-feed marker
+    -- (rev-4): it is a genuine deletion and must win the tie.
+    select live.id as company_id
+    from {{ source('hubspot', 'companies') }} as live
+    inner join {{ source('hubspot', 'companies') }} as tomb
+        on live.id = tomb.id
+        and coalesce(tomb._deleted, false)
+        and coalesce(tomb._from_archive_feed, false)
+        and cast(live.properties__hs_lastmodifieddate as timestamp)
+            = cast(tomb._deleted_at as timestamp)
+    where not coalesce(live._deleted, false)
+),
+
+unflagged_marked_tied_companies as (
+    select marked_tied_companies.company_id
+    from marked_tied_companies
+    left join {{ ref('stg_hubspot__companies') }} as stg
+        on marked_tied_companies.company_id = stg.company_id
+        and coalesce(stg.is_deleted, false)
+    where stg.company_id is null
 ),
 
 flagged_tied_companies as (
@@ -133,6 +191,14 @@ no_tied_contacts as (
 
 no_tied_companies as (
     select count(*) as row_count from tied_companies
+),
+
+no_marked_tied_contacts as (
+    select count(*) as row_count from marked_tied_contacts
+),
+
+no_marked_tied_companies as (
+    select count(*) as row_count from marked_tied_companies
 ),
 
 genuine_tombstone_engagement_present as (
@@ -171,6 +237,16 @@ select
 from flagged_tied_companies
 union all
 select
+    'marked tied contact not flagged deleted',
+    cast(contact_id as varchar)
+from unflagged_marked_tied_contacts
+union all
+select
+    'marked tied company not flagged deleted',
+    cast(company_id as varchar)
+from unflagged_marked_tied_companies
+union all
+select
     'base_hubspot__engagements is empty',
     '0 rows'
 where (select empty_base.row_count from empty_base) = 0
@@ -189,6 +265,16 @@ select
     'no tied company fixtures',
     '0'
 where (select no_tied_companies.row_count from no_tied_companies) = 0
+union all
+select
+    'no marked tied contact fixtures',
+    '0'
+where (select no_marked_tied_contacts.row_count from no_marked_tied_contacts) = 0
+union all
+select
+    'no marked tied company fixtures',
+    '0'
+where (select no_marked_tied_companies.row_count from no_marked_tied_companies) = 0
 union all
 select
     'genuinely deleted engagement still in base',

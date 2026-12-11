@@ -366,6 +366,10 @@ def test_hubspot_tombstone_fixture_rows_are_gapfix_sourced():
         ("hubspot__companies.csv", "999000000003", False),
         ("hubspot__companies.csv", "999000000003", True),
         ("hubspot__companies.csv", "26705539111", True),
+        ("hubspot__contacts.csv", "999000000012", False),
+        ("hubspot__contacts.csv", "999000000012", True),
+        ("hubspot__companies.csv", "999000000013", False),
+        ("hubspot__companies.csv", "999000000013", True),
     ]
     by_file: dict[str, list[dict[str, str]]] = {}
     for file_name, row_id, is_tombstone in crafted:
