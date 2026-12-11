@@ -13,7 +13,10 @@
 -- (deleted_at strictly later than the live updated_at) are still
 -- excluded from base, and genuinely deleted contacts/companies stay
 -- flagged deleted in staging — both are asserted, not just claimed.
--- Returns rows only when a model disagrees.
+-- Contact/company ties are detected on the property timestamp
+-- (properties__lastmodifieddate / properties__hs_lastmodifieddate),
+-- the column the staging models order by — not on the raw top-level
+-- updated_at (rev-3). Returns rows only when a model disagrees.
 --
 -- The tie rows live in the mock fixtures: meetings id 999000000001,
 -- contacts id 999000000002, companies id 999000000003. Each has a live
@@ -69,12 +72,18 @@ missing_tied_engagements as (
 ),
 
 tied_contacts as (
+    -- The tie is detected on properties__lastmodifieddate, the column
+    -- the staging model orders by as updated_at — not on the raw
+    -- top-level updated_at. The bogus tombstone's _deleted_at came from
+    -- top-level updatedAt, so the tie the model actually sees holds
+    -- only if the property timestamp equals it (rev-3); detecting it
+    -- here pins the model's real dedup key.
     select live.id as contact_id
     from {{ source('hubspot', 'contacts') }} as live
     inner join {{ source('hubspot', 'contacts') }} as tomb
         on live.id = tomb.id
         and coalesce(tomb._deleted, false)
-        and cast(live.updated_at as timestamp)
+        and cast(live.properties__lastmodifieddate as timestamp)
             = cast(tomb._deleted_at as timestamp)
     where not coalesce(live._deleted, false)
 ),
@@ -88,12 +97,15 @@ flagged_tied_contacts as (
 ),
 
 tied_companies as (
+    -- Same as contacts: the tie is detected on
+    -- properties__hs_lastmodifieddate, the column the staging model
+    -- orders by as updated_at.
     select live.id as company_id
     from {{ source('hubspot', 'companies') }} as live
     inner join {{ source('hubspot', 'companies') }} as tomb
         on live.id = tomb.id
         and coalesce(tomb._deleted, false)
-        and cast(live.updated_at as timestamp)
+        and cast(live.properties__hs_lastmodifieddate as timestamp)
             = cast(tomb._deleted_at as timestamp)
     where not coalesce(live._deleted, false)
 ),

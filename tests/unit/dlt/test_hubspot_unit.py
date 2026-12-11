@@ -16,7 +16,13 @@ from pytest import MonkeyPatch
 
 # local imports
 from pipelines.sources import hubspot as hubspot_module
-from pipelines.sources.hubspot import hubspot_source, is_archived, mark_archived
+from pipelines.sources.hubspot import (
+    get_sweep_counts,
+    hubspot_source,
+    is_archived,
+    mark_archived,
+    reset_sweep_counts,
+)
 from tests.unit.dlt.conftest import (
     pipeline_state,
     resolve_mock_path,
@@ -108,6 +114,13 @@ def mock_hs_apis(monkeypatch: MonkeyPatch, mock_responses) -> Callable:
             file_name = archived_overrides.get(object, f"hubspot__{object}-archived.json")
             after = parse_qs(urlparse(request.url).query).get("after", [None])[0]
             if after is not None:
+                # Pin the paginator's cursor: the second request must
+                # carry the page-1 fixture's paging cursor, proving
+                # cursor_param="after" and cursor_path="paging.next.after"
+                # are wired correctly (rev-3). Mirrors the search_callback
+                # assertion above.
+                page1 = sample_data(file_name)
+                assert str(after) == str(page1["paging"]["next"]["after"])
                 page2_name = file_name.replace(".json", "-page2.json")
                 if os.path.exists(resolve_mock_path(page2_name)):
                     return sample_response(page2_name)
@@ -608,13 +621,25 @@ def test_is_archived_only_marks_archived_rows():
         "updatedAt": "2025-12-28T11:15:47.055Z",
         "archivedAt": "2026-08-01T10:00:00.000Z",
     }
-    # A truthy non-boolean archived marker still counts: the guard is
-    # deliberately forgiving here, since missing a deletion is safe and
-    # tombstoning a live row is not.
-    archived_truthy = {
+    # The guard is deliberately strict about the archived marker (rev-3):
+    # only a boolean True or the string "true" counts. A truthy
+    # non-boolean — the string "false", the number 1 — does NOT count, so
+    # if HubSpot ever changes the field's type the sweep misses a
+    # deletion instead of tombstoning live objects.
+    archived_truthy_number = {
         "id": "82767429517",
         "updatedAt": "2025-12-28T11:15:47.055Z",
         "archived": 1,
+    }
+    archived_string_true = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archived": "true",
+    }
+    archived_string_false = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archived": "false",
     }
 
     assert is_archived(live_row) is False
@@ -622,7 +647,9 @@ def test_is_archived_only_marks_archived_rows():
     assert is_archived(archived_row) is True
     assert is_archived(archived_no_timestamp) is True
     assert is_archived(archived_at_only) is True
-    assert is_archived(archived_truthy) is True
+    assert is_archived(archived_truthy_number) is False
+    assert is_archived(archived_string_true) is True
+    assert is_archived(archived_string_false) is False
 
     tombstone = mark_archived(archived_row)
     assert tombstone["_deleted"] is True
@@ -719,6 +746,65 @@ def test_archived_sweep_paginates(mock_hs_apis, duckdb_pipeline):
     assert str(rows[1][0]) == "82785560192"
     assert rows[1][1] is True
     assert rows[1][2] == datetime(2026, 8, 2, 10, 0, 0, tzinfo=UTC)
+
+
+def test_archived_sweep_counts_seen_kept_dropped(mock_hs_apis, duckdb_pipeline):
+    """The archived sweep tallies seen/kept/dropped rows per object.
+
+    Regression coverage for rev-3: if HubSpot changes the archived
+    response shape so `is_archived` drops every row, the sweep emits
+    zero tombstones and the pipeline still succeeds — a silent no-op.
+    The per-object counts (logged after the run via the runner's
+    post-run hook) make that visible: seen > 0 with kept == 0 warns.
+    The mixed fixture has 1 archived + 2 live rows, so the counts must
+    be seen=3, kept=1, dropped=2.
+    """
+    # GIVEN
+    reset_sweep_counts()
+    mock_hs_apis(
+        endpoints=["contacts_archived"],
+        archived_overrides={"contacts": "hubspot__contacts-archived-mixed.json"},
+    )
+
+    # WHEN
+    source = hubspot_source().with_resources("hubspot__contacts_archived")
+    info = duckdb_pipeline.run(source)
+
+    # THEN
+    assert info.has_failed_jobs is False
+    assert get_sweep_counts()["contacts"] == {
+        "seen": 3,
+        "kept": 1,
+        "dropped": 2,
+    }
+
+
+def test_archived_sweep_counts_empty_when_no_archived_rows(mock_hs_apis, duckdb_pipeline):
+    """A sweep that sees no rows logs seen=0 (no archived objects).
+
+    The no-op warning fires only when seen > 0 and kept == 0, so a
+    run with genuinely no archived objects of a type must not warn —
+    the counts are all zero and the log stays at info level. The
+    empty archived fixture serves zero results.
+    """
+    # GIVEN
+    reset_sweep_counts()
+    mock_hs_apis(
+        endpoints=["contacts_archived"],
+        archived_overrides={"contacts": "hubspot__contacts-archived-none.json"},
+    )
+
+    # WHEN
+    source = hubspot_source().with_resources("hubspot__contacts_archived")
+    info = duckdb_pipeline.run(source)
+
+    # THEN
+    assert info.has_failed_jobs is False
+    assert get_sweep_counts()["contacts"] == {
+        "seen": 0,
+        "kept": 0,
+        "dropped": 0,
+    }
 
 
 # Per-object archived-list support, as established Dec 2026: the GET list

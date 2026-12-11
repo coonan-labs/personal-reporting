@@ -14,9 +14,12 @@
 # until an e2e run proves them; a single 400 aborts the whole
 # HubSpot load. The archived sweep is therefore only created for
 # objects with this flag true; engagement objects get no sweep.
-# Deleted engagements are still deactivated: the fact's unwindowed
-# deactivated branch marks target rows no longer in the live source
-# as inactive, so the raw layer simply carries no tombstone for them.
+# Deleted engagements are NOT captured by the sweep, and NOT by the
+# fact's deactivated branch either: a deleted engagement's last live
+# raw row survives (append-only, no tombstone), so its key stays in
+# the fact's unwindowed source_keys and the deactivated branch never
+# fires. Engagement deletions are captured only by the monthly full
+# refresh (monthly-reconciliation refreshes HubSpot with drop_data).
 # Every object must declare the flag explicitly (a unit test enforces
 # this) — a new object defaults to no sweep rather than failing the
 # whole HubSpot load with a 400.
