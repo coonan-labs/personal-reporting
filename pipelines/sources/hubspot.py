@@ -1,6 +1,12 @@
 """
 Hubspot CRM data source factory for dlt pipelines.
 
+Live objects come from the Search endpoint; deletions are captured by
+an archived sweep (GET list with `archived=true`) that emits tombstones
+into the same raw tables, but only for object types whose list
+endpoint supports it — see `archived_list_supported` in hs_config.yml
+for the gating rationale (issue #195).
+
 API Resources:
 
 - `Schemas <https://developers.hubspot.com/docs/reference/api/crm/objects/schemas>`_
@@ -90,11 +96,17 @@ def is_archived(row: dict) -> bool:
     in December 2026 that tombstoned every live engagement (issue #195)
     and emptied `fct_engagement`. The sweep now fetches from the GET list
     endpoint with `archived=true`, and this filter is the defence-in-depth
-    guard: only rows HubSpot itself marks archived (the `archived` flag
-    or a plausible `archivedAt` timestamp) pass through to
-    `mark_archived`.
+    guard: only rows HubSpot itself marks archived pass through to
+    `mark_archived`. An explicit `archived` flag decides alone (rev-5):
+    a restored object can retain its old `archivedAt`, and letting the
+    timestamp override `archived: false` would tombstone a live row
+    with the archive-feed marker. The timestamp is only a fallback for
+    rows carrying no flag at all.
     """
-    return _is_archived_flag(row.get("archived")) or _is_archived_at(row.get("archivedAt"))
+    flag = row.get("archived")
+    if flag is not None:
+        return _is_archived_flag(flag)
+    return _is_archived_at(row.get("archivedAt"))
 
 
 def mark_archived(row: dict) -> dict:
@@ -107,7 +119,10 @@ def mark_archived(row: dict) -> dict:
     restore/re-update produces a live row with a newer `updatedAt`,
     which naturally un-deletes it. `archivedAt` is expected; the
     `updatedAt` fallback covers a row that claims `archived: true`
-    without an archive timestamp. The `_from_archive_feed` marker
+    without an archive timestamp, and an `archivedAt` that fails
+    validation (rev-5: a malformed value must not become
+    `_deleted_at`, where the downstream timestamp cast would choke).
+    The `_from_archive_feed` marker
     (rev-4) records that this tombstone came from the archived feed:
     the dbt dedup prefers marked rows on an exact timestamp tie, so a
     genuine deletion wins deterministically instead of depending on
@@ -122,7 +137,9 @@ def mark_archived(row: dict) -> dict:
     tombstone's top-level `updatedAt` stays consistent with its
     `_deleted_at`.
     """
-    archived_at = row.get("archivedAt") or row.get("updatedAt")
+    archived_at = (
+        row["archivedAt"] if _is_archived_at(row.get("archivedAt")) else row.get("updatedAt")
+    )
     return {
         **row,
         "_deleted": True,
@@ -140,8 +157,9 @@ def mark_archived(row: dict) -> dict:
 # present. That silent no-op must fail loudly instead of letting CI stay
 # green, so `check_archived_sweep_counts` (called after the pipeline run
 # via the runner's post-run hook) raises when seen > 0 and kept == 0
-# (rev-4; rev-3 only warned). Counts reset when the source is created,
-# so one run's numbers are clean.
+# (rev-4; rev-3 only warned) and warns when seen == 0 (rev-5: a
+# silently-empty archived feed looks the same as nothing archived).
+# Counts reset when the source is created, so one run's numbers are clean.
 # Constraint: this is module-global state mutated from the sweep steps'
 # closures. It assumes one `hubspot_source()` per run, created before
 # the run starts — true in the runner and in tests (which reset
@@ -204,8 +222,11 @@ def check_archived_sweep_counts() -> None:
     only warn — the loaded data is still usable, but the run goes red
     so the shape change is noticed instead of silently losing
     deletions until the monthly full refresh. A run that saw no rows
-    is normal (no archived objects of that type) and logs at info
-    level without raising.
+    does not raise — it can be legitimate (no archived objects of that
+    type) — but it logs a warning (rev-5): the sweep re-pages all
+    archives every run, so seen == 0 for a swept type is also what a
+    silently-empty archived feed looks like, and that should be
+    visible rather than indistinguishable from a healthy quiet run.
     """
     dropped_all: list[str] = []
     for object_name, counts in sorted(_SWEEP_COUNTS.items()):
@@ -221,6 +242,14 @@ def check_archived_sweep_counts() -> None:
                 message,
             )
             dropped_all.append(object_name)
+        elif seen == 0:
+            logger.warning(
+                "%s — sweep saw no archived rows; legitimate only if "
+                "the account has no archived %s, otherwise the "
+                "archived feed may be returning empty",
+                message,
+                object_name,
+            )
         else:
             logger.info(message)
     if dropped_all:

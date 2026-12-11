@@ -664,6 +664,23 @@ def test_is_archived_only_marks_archived_rows():
         "updatedAt": "2025-12-28T11:15:47.055Z",
         "archivedAt": 1754006400000,
     }
+    # An explicit archived flag decides alone (rev-5): a restored
+    # object can retain its old archivedAt, and letting the timestamp
+    # override archived: false would tombstone a live row with the
+    # archive-feed marker. The timestamp is only a fallback when the
+    # flag is absent (archived_at_only above).
+    restored_row = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archived": False,
+        "archivedAt": "2026-08-01T10:00:00.000Z",
+    }
+    restored_string_false = {
+        "id": "82767429517",
+        "updatedAt": "2025-12-28T11:15:47.055Z",
+        "archived": "false",
+        "archivedAt": "2026-08-01T10:00:00.000Z",
+    }
 
     assert is_archived(live_row) is False
     assert is_archived(live_row_no_flag) is False
@@ -676,6 +693,8 @@ def test_is_archived_only_marks_archived_rows():
     assert is_archived(archived_at_sentinel) is False
     assert is_archived(archived_at_garbage) is False
     assert is_archived(archived_at_number) is False
+    assert is_archived(restored_row) is False
+    assert is_archived(restored_string_false) is False
 
     tombstone = mark_archived(archived_row)
     assert tombstone["_deleted"] is True
@@ -693,6 +712,22 @@ def test_is_archived_only_marks_archived_rows():
     assert fallback["_deleted"] is True
     assert fallback["_deleted_at"] == "2025-12-28T11:15:47.055Z"
     assert fallback["_from_archive_feed"] is True
+
+    # A malformed or sentinel archivedAt must not become _deleted_at
+    # even when the flag passes the guard (rev-5): mark_archived
+    # validates it and falls back to updatedAt, so the downstream
+    # timestamp cast never sees garbage.
+    for bad_archived_at in ("not-a-timestamp", "0001-01-01T00:00:00Z"):
+        bad = mark_archived(
+            {
+                "id": "82767429517",
+                "updatedAt": "2025-12-28T11:15:47.055Z",
+                "archived": True,
+                "archivedAt": bad_archived_at,
+            }
+        )
+        assert bad["_deleted_at"] == "2025-12-28T11:15:47.055Z"
+        assert bad["updatedAt"] == "2025-12-28T11:15:47.055Z"
 
 
 def test_archived_sweep_ignores_live_rows(mock_hs_apis, duckdb_pipeline):
@@ -816,8 +851,9 @@ def test_archived_sweep_counts_empty_when_no_archived_rows(mock_hs_apis, duckdb_
 
     The fail-loud check fires only when seen > 0 and kept == 0, so a
     run with genuinely no archived objects of a type must not raise —
-    the counts are all zero and the log stays at info level. The
-    empty archived fixture serves zero results.
+    the counts are all zero and the check logs a warning instead
+    (rev-5: a silently-empty feed looks the same). The empty
+    archived fixture serves zero results.
     """
     # GIVEN
     reset_sweep_counts()
@@ -839,14 +875,15 @@ def test_archived_sweep_counts_empty_when_no_archived_rows(mock_hs_apis, duckdb_
     }
 
 
-def test_check_archived_sweep_counts_raises_when_guard_drops_everything():
+def test_check_archived_sweep_counts_raises_when_guard_drops_everything(caplog):
     """The post-run check fails loudly when the guard dropped all rows.
 
     Rev-4: rev-3 only warned, so a HubSpot archived-response shape
     change would silently turn delete capture off with CI green. The
     check now raises when an object saw rows but kept none. A quiet
     window (seen == 0, nothing archived) and a healthy sweep
-    (kept > 0) must not raise.
+    (kept > 0) must not raise; seen == 0 logs a warning instead
+    (rev-5), since a silently-empty archived feed looks the same.
     """
     reset_sweep_counts()
     hubspot_module._SWEEP_COUNTS["contacts"] = {"seen": 3, "kept": 0, "dropped": 3}
@@ -854,7 +891,9 @@ def test_check_archived_sweep_counts_raises_when_guard_drops_everything():
         check_archived_sweep_counts()
 
     hubspot_module._SWEEP_COUNTS["contacts"] = {"seen": 0, "kept": 0, "dropped": 0}
-    check_archived_sweep_counts()
+    with caplog.at_level("WARNING", logger="pipelines.sources.hubspot"):
+        check_archived_sweep_counts()
+    assert "sweep saw no archived rows" in caplog.text
 
     hubspot_module._SWEEP_COUNTS["contacts"] = {"seen": 3, "kept": 1, "dropped": 2}
     check_archived_sweep_counts()
