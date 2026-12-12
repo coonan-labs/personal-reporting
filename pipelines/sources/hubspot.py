@@ -219,7 +219,8 @@ def check_archived_sweep_counts(selected: list[str] | None = None) -> None:
     construction, so without this a `--select` run that excluded the
     `_archived` resources would warn (or raise) for sweeps that never
     ran (rev-6); only objects whose archived resource was selected
-    are checked.
+    are checked. TODO: the match is by exact resource name; revisit
+    if selection ever supports globs or table aliases.
 
     Called after the HubSpot pipeline run (runner post-run hook). A run
     that saw rows but kept none means the guard dropped every row:

@@ -594,6 +594,44 @@ def test_hubspot_archived_tombstone(mock_hs_apis, duckdb_pipeline):
     )
 
 
+def test_hubspot_full_refresh_keeps_live_rows_and_tombstones(mock_hs_apis, duckdb_pipeline):
+    """A full refresh must not let the sweep truncate the live rows.
+
+    The monthly reconciliation runs HubSpot with refresh="drop_data"
+    and write_disposition="replace" on every resource, including the
+    *_archived sibling that shares table_name with its live resource
+    (rev-3/rev-7). That is only safe if dlt truncates once per table
+    per load package, not once per resource — otherwise whichever
+    resource loads second would wipe the first one's rows, the same
+    silent-empty failure as issue #195. Pin the behaviour: after a
+    full refresh, the live contacts and the archived tombstone must
+    both be in the table.
+    """
+    # GIVEN
+    mock_hs_apis(endpoints=["contacts", "contacts_archived"])
+    dataset = duckdb_pipeline.dataset_name
+
+    # WHEN
+    # Run live + archived exactly as the monthly full refresh does.
+    source = hubspot_source().with_resources("hubspot__contacts", "hubspot__contacts_archived")
+    info = duckdb_pipeline.run(source, write_disposition="replace", refresh="drop_data")
+
+    # THEN
+    assert info.has_failed_jobs is False
+    with duckdb_pipeline.sql_client() as client:
+        live = client.execute_sql(
+            f"SELECT count(*) FROM {dataset}.hubspot__contacts "
+            "WHERE coalesce(_deleted, false) = false"
+        )
+        tombstones = client.execute_sql(
+            f"SELECT count(*) FROM {dataset}.hubspot__contacts WHERE _deleted = true"
+        )
+    # 5 live contacts from the run1 fixtures survive the replace.
+    assert live[0][0] == 5
+    # And the archived tombstone landed in the same table.
+    assert tombstones[0][0] == 1
+
+
 def test_is_archived_only_marks_archived_rows():
     """The archived-sweep guard passes only rows HubSpot marks archived.
 

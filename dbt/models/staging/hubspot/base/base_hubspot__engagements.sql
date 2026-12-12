@@ -145,4 +145,4 @@ select
     created_at,
     updated_at
 from unique_engagements
-where not coalesce(is_deleted, false)
+where not is_deleted
