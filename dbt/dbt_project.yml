@@ -1,6 +1,6 @@
 ---
 name: personal
-version: 0.2.0
+version: 0.2.1
 profile: personal
 model-paths: [models]
 analysis-paths: [analyses]

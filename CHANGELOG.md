@@ -1,6 +1,57 @@
 # CHANGELOG
 
 
+## v0.2.1 (2026-12-12)
+
+### Bug Fixes
+
+- Address opencode rev-2 review on HubSpot archived sweep
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+- Address opencode rev-3 review on HubSpot archived sweep
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+- Address opencode rev-4 review on HubSpot archived sweep
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+- Address opencode rev-5 review on HubSpot archived sweep
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+- Address opencode rev-7 review on HubSpot archived sweep
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+- HubSpot archived sweep tombstones live engagements, emptying fct_engagement
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+- Sweep counts check skips unselected archived resources
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+- **dbt**: Live row wins an exact timestamp tie in HubSpot dedup
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+- **hubspot**: Config-driven archived sweep; skip objects that reject archived=true
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+- **hubspot**: Fetch archived objects via GET list; guard sweep on archived markers
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+### Continuous Integration
+
+- Refresh HubSpot monthly for engagement deletions (rev-3)
+  ([#196](https://github.com/coonan-labs/personal-reporting/pull/196),
+  [`8825181`](https://github.com/coonan-labs/personal-reporting/commit/88251815baf2a308346fc6d06c37c31f914821e7))
+
+
 ## v0.2.0 (2026-12-04)
 
 ### Chores
