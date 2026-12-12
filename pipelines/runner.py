@@ -44,11 +44,13 @@ class PipelineConfig:
     token_getter: Callable | None = None
     supports_direct_token: bool = False
     source_kwargs: dict | None = None
-    # Optional no-arg hook run after `pipeline.run()` returns (e.g. the
-    # HubSpot archived-sweep counts check, which must fire after the
-    # sweep has actually executed, not at source-creation time; it
-    # raises if the sweep guard dropped every row).
-    post_run_hook: Callable[[], None] | None = None
+    # Optional hook run after `pipeline.run()` returns, receiving the
+    # resource selection (None = all resources). E.g. the HubSpot
+    # archived-sweep counts check, which must fire after the sweep has
+    # actually executed, not at source-creation time; it raises if the
+    # sweep guard dropped every row and skips sweeps the selection
+    # excluded.
+    post_run_hook: Callable[[list[str] | None], None] | None = None
 
 
 PIPELINE_CONFIG: dict[str, PipelineConfig] = {
@@ -167,7 +169,7 @@ def run_refresh(
     supports_direct_token: bool = False,
     source_kwargs: dict | None = None,
     source_modifier: Callable | None = None,
-    post_run_hook: Callable[[], None] | None = None,
+    post_run_hook: Callable[[list[str] | None], None] | None = None,
 ):
     validate_ingestion_target(DBT_TARGET, DBT_SCHEMA, RAW_SCHEMA)
 
@@ -231,7 +233,7 @@ def run_refresh(
     info = pipeline.run(src, **run_kwargs)
     logger.info(info)
     if post_run_hook is not None:
-        post_run_hook()
+        post_run_hook(select)
     return info
 
 

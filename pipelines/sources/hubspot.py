@@ -211,8 +211,15 @@ def _make_sweep_map(object_name: str):
     return _map
 
 
-def check_archived_sweep_counts() -> None:
+def check_archived_sweep_counts(selected: list[str] | None = None) -> None:
     """Log the archived-sweep counts; raise if the guard dropped all rows.
+
+    `selected` is the runner's resource selection (None = all
+    resources). Counts are seeded for every supported object at source
+    construction, so without this a `--select` run that excluded the
+    `_archived` resources would warn (or raise) for sweeps that never
+    ran (rev-6); only objects whose archived resource was selected
+    are checked.
 
     Called after the HubSpot pipeline run (runner post-run hook). A run
     that saw rows but kept none means the guard dropped every row:
@@ -230,6 +237,8 @@ def check_archived_sweep_counts() -> None:
     """
     dropped_all: list[str] = []
     for object_name, counts in sorted(_SWEEP_COUNTS.items()):
+        if selected is not None and f"hubspot__{object_name}_archived" not in selected:
+            continue
         seen = counts["seen"]
         kept = counts["kept"]
         dropped = counts["dropped"]

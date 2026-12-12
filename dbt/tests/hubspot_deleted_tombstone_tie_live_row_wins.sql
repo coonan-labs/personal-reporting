@@ -27,7 +27,11 @@
 -- (marked genuine ties). Each has a live row and a tombstone row with
 -- _deleted_at = the live updated_at. The genuine tombstones are
 -- meetings id 108304122119, contacts id 82915253677, companies id
--- 26705539111. All crafted rows carry a GAPFIX- _dlt_id so fixture
+-- 26705539111. The live halves of the unmarked ties intentionally
+-- survive staging and flow into the mock marts (dim_person,
+-- dim_group) as synthetic live rows — that survival is what this
+-- test asserts, so count-sensitive mock assertions must expect them.
+-- All crafted rows carry a GAPFIX- _dlt_id so fixture
 -- regeneration preserves them (a unit test in
 -- test_export_mock_seeds.py enforces this); if the tie rows vanish
 -- anyway, the no-tied-* guards below fail instead of passing

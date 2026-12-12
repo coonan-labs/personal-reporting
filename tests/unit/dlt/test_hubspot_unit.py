@@ -895,6 +895,19 @@ def test_check_archived_sweep_counts_raises_when_guard_drops_everything(caplog):
         check_archived_sweep_counts()
     assert "sweep saw no archived rows" in caplog.text
 
+    # A --select run that excluded the archived resource must not warn
+    # or raise for a sweep that never ran (rev-6): counts are seeded
+    # for every supported object at source construction, so the check
+    # only covers objects whose archived resource was selected.
+    caplog.clear()
+    hubspot_module._SWEEP_COUNTS["contacts"] = {"seen": 3, "kept": 0, "dropped": 3}
+    with caplog.at_level("WARNING", logger="pipelines.sources.hubspot"):
+        check_archived_sweep_counts(selected=["hubspot__contacts"])
+    assert caplog.text == ""
+    # Selecting the archived resource itself still checks it.
+    with pytest.raises(RuntimeError, match="contacts"):
+        check_archived_sweep_counts(selected=["hubspot__contacts_archived"])
+
     hubspot_module._SWEEP_COUNTS["contacts"] = {"seen": 3, "kept": 1, "dropped": 2}
     check_archived_sweep_counts()
 
