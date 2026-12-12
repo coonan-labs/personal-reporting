@@ -62,6 +62,12 @@ sources:
               Timestamp the company was archived in HubSpot, from the
               archived sweep tombstone. Null for live companies (issue #43).
             data_type: timestamp
+          - name: _from_archive_feed
+            description: >
+              True only on tombstones emitted by the archived sweep
+              (rev-4); null/false on live rows and on legacy bogus
+              tombstones. The dedup prefers marked rows on ties.
+            data_type: boolean
       - name: contacts
         identifier: hubspot__contacts
         description: Raw contact data from the HubSpot CRM.
@@ -99,6 +105,12 @@ sources:
               Timestamp the contact was archived in HubSpot, from the
               archived sweep tombstone. Null for live contacts (issue #43).
             data_type: timestamp
+          - name: _from_archive_feed
+            description: >
+              True only on tombstones emitted by the archived sweep
+              (rev-4); null/false on live rows and on legacy bogus
+              tombstones. The dedup prefers marked rows on ties.
+            data_type: boolean
       - name: meetings
         identifier: hubspot__meetings
         description: Raw meeting engagement data from HubSpot CRM.
@@ -124,16 +136,13 @@ sources:
             data_type: timestamp
           - name: updated_at
             data_type: timestamp
-          - name: _deleted
-            description: >
-              Deletion tombstone flag from the HubSpot archived sweep
-              (issue #43). True for archived meetings, null/false for live.
-            data_type: boolean
-          - name: _deleted_at
-            description: >
-              Timestamp the meeting was archived in HubSpot, from the
-              archived sweep tombstone. Null for live meetings (issue #43).
-            data_type: timestamp
+          # No _deleted/_deleted_at/_from_archive_feed declarations:
+          # engagements get no archived sweep (HubSpot rejects
+          # archived=true for them, issue #195), so after a full
+          # refresh those columns do not exist in the raw table.
+          # base_hubspot__engagements guards with column_exists;
+          # declare them here if HubSpot ever supports listing
+          # archived engagements.
       - name: meetings_to_contacts
         identifier: hubspot__meetings_to_contacts
         description: Association table between meetings and contacts.
@@ -171,16 +180,13 @@ sources:
             data_type: timestamp
           - name: updated_at
             data_type: timestamp
-          - name: _deleted
-            description: >
-              Deletion tombstone flag from the HubSpot archived sweep
-              (issue #43). True for archived calls, null/false for live.
-            data_type: boolean
-          - name: _deleted_at
-            description: >
-              Timestamp the call was archived in HubSpot, from the archived
-              sweep tombstone. Null for live calls (issue #43).
-            data_type: timestamp
+          # No _deleted/_deleted_at/_from_archive_feed declarations:
+          # engagements get no archived sweep (HubSpot rejects
+          # archived=true for them, issue #195), so after a full
+          # refresh those columns do not exist in the raw table.
+          # base_hubspot__engagements guards with column_exists;
+          # declare them here if HubSpot ever supports listing
+          # archived engagements.
       - name: calls_to_contacts
         identifier: hubspot__calls_to_contacts
         description: Association table between calls and contacts.
@@ -224,18 +230,13 @@ sources:
             data_type: timestamp
           - name: updated_at
             data_type: timestamp
-          - name: _deleted
-            description: >
-              Deletion tombstone flag from the HubSpot archived sweep
-              (issue #43). True for archived communications, null/false
-              for live.
-            data_type: boolean
-          - name: _deleted_at
-            description: >
-              Timestamp the communication was archived in HubSpot, from the
-              archived sweep tombstone. Null for live communications
-              (issue #43).
-            data_type: timestamp
+          # No _deleted/_deleted_at/_from_archive_feed declarations:
+          # engagements get no archived sweep (HubSpot rejects
+          # archived=true for them, issue #195), so after a full
+          # refresh those columns do not exist in the raw table.
+          # base_hubspot__engagements guards with column_exists;
+          # declare them here if HubSpot ever supports listing
+          # archived engagements.
       - name: communications_to_contacts
         identifier: hubspot__communications_to_contacts
         description: Association table between communications and contacts.

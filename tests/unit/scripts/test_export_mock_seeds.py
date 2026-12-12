@@ -343,6 +343,54 @@ def test_health_gap_fixture_block_is_gapfix_sourced():
     assert all(row["_dlt_id"].startswith("GAPFIX-") for row in step_rows + sleep_rows)
 
 
+def test_hubspot_tombstone_fixture_rows_are_gapfix_sourced():
+    """Every hand-crafted HubSpot tombstone row survives regeneration.
+
+    export_mock_seeds only preserves rows whose _dlt_id starts with GAPFIX-;
+    a sampled row in this set would vanish on the next regeneration and
+    the tombstone-tie dbt test would pass vacuously (issue #195, opencode
+    rev-2 on PR #196). The crafted rows are the live+tombstone tie pairs
+    (ids 999000000001/2/3, both rows) and the genuine tombstones
+    (meetings 108304122119, contacts 82915253677, companies 26705539111,
+    tombstone row only — their live rows are real sampled rows).
+    """
+    fixtures = resolve_project_root() / "dbt" / "test_fixtures" / "hubspot"
+    # (file, id, is the tombstone row) for every hand-crafted row.
+    crafted = [
+        ("hubspot__meetings.csv", "999000000001", False),
+        ("hubspot__meetings.csv", "999000000001", True),
+        ("hubspot__meetings.csv", "108304122119", True),
+        ("hubspot__contacts.csv", "999000000002", False),
+        ("hubspot__contacts.csv", "999000000002", True),
+        ("hubspot__contacts.csv", "82915253677", True),
+        ("hubspot__companies.csv", "999000000003", False),
+        ("hubspot__companies.csv", "999000000003", True),
+        ("hubspot__companies.csv", "26705539111", True),
+        ("hubspot__contacts.csv", "999000000012", False),
+        ("hubspot__contacts.csv", "999000000012", True),
+        ("hubspot__companies.csv", "999000000013", False),
+        ("hubspot__companies.csv", "999000000013", True),
+    ]
+    by_file: dict[str, list[dict[str, str]]] = {}
+    for file_name, row_id, is_tombstone in crafted:
+        if file_name not in by_file:
+            with open(fixtures / file_name, newline="", encoding="utf-8") as f:
+                by_file[file_name] = list(csv.DictReader(f))
+        matches = [
+            row
+            for row in by_file[file_name]
+            if row["id"] == row_id and (row.get("_deleted") == "True") == is_tombstone
+        ]
+        assert len(matches) == 1, (
+            f"{file_name} id={row_id} tombstone={is_tombstone}: "
+            f"expected 1 crafted row, found {len(matches)}"
+        )
+        assert matches[0]["_dlt_id"].startswith("GAPFIX-"), (
+            f"{file_name} id={row_id} tombstone={is_tombstone}: "
+            "crafted row would be wiped on regeneration"
+        )
+
+
 def test_export_table_returns_none_when_table_is_empty(tmp_path):
     client = _FakeClient({"hubspot__contacts": []})
 

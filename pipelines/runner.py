@@ -26,7 +26,7 @@ from pipelines.sources.google_health import (
     get_google_health_token,
     google_health_source,
 )
-from pipelines.sources.hubspot import hubspot_source
+from pipelines.sources.hubspot import check_archived_sweep_counts, hubspot_source
 from pipelines.sources.notion import notion_source
 from pipelines.targets import validate_ingestion_target
 
@@ -44,6 +44,13 @@ class PipelineConfig:
     token_getter: Callable | None = None
     supports_direct_token: bool = False
     source_kwargs: dict | None = None
+    # Optional hook run after `pipeline.run()` returns, receiving the
+    # resource selection (None = all resources). E.g. the HubSpot
+    # archived-sweep counts check, which must fire after the sweep has
+    # actually executed, not at source-creation time; it raises if the
+    # sweep guard dropped every row and skips sweeps the selection
+    # excluded.
+    post_run_hook: Callable[[list[str] | None], None] | None = None
 
 
 PIPELINE_CONFIG: dict[str, PipelineConfig] = {
@@ -59,6 +66,7 @@ PIPELINE_CONFIG: dict[str, PipelineConfig] = {
         pipeline_name="hubspot_crm_pipeline",
         display_name="HubSpot CRM",
         required_secret_keys=["sources.hubspot.api_key"],
+        post_run_hook=check_archived_sweep_counts,
     ),
     "google_health": PipelineConfig(
         source_factory=google_health_source,
@@ -161,6 +169,7 @@ def run_refresh(
     supports_direct_token: bool = False,
     source_kwargs: dict | None = None,
     source_modifier: Callable | None = None,
+    post_run_hook: Callable[[list[str] | None], None] | None = None,
 ):
     validate_ingestion_target(DBT_TARGET, DBT_SCHEMA, RAW_SCHEMA)
 
@@ -223,6 +232,8 @@ def run_refresh(
 
     info = pipeline.run(src, **run_kwargs)
     logger.info(info)
+    if post_run_hook is not None:
+        post_run_hook(select)
     return info
 
 
@@ -256,4 +267,5 @@ def refresh_pipeline(
         supports_direct_token=config.supports_direct_token,
         source_kwargs=merged_source_kwargs,
         source_modifier=source_modifier,
+        post_run_hook=config.post_run_hook,
     )

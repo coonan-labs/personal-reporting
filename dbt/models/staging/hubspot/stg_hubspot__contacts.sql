@@ -15,8 +15,10 @@
 -- The _deleted/_deleted_at tombstone columns only exist once the pipeline has
 -- run with the HubSpot archived sweep (issue #43). Older live tables lack
 -- them, so fall back to not-deleted instead of failing on a missing column.
+-- _from_archive_feed (rev-4) is newer still; same fallback.
 {% set contacts_src = source('hubspot', 'contacts') %}
 {% set has_deleted = column_exists(contacts_src, '_deleted') %}
+{% set has_archive_feed = column_exists(contacts_src, '_from_archive_feed') %}
 
 with contacts as (
     -- CTE: Contacts Raw Extraction
@@ -46,10 +48,18 @@ with contacts as (
         -- column, so default to not-deleted.
         {% if has_deleted %}
         coalesce(_deleted, false) as is_deleted,
-        cast(_deleted_at as timestamp) as deleted_at
+        cast(_deleted_at as timestamp) as deleted_at,
         {% else %}
         false as is_deleted,
-        cast(null as timestamp) as deleted_at
+        cast(null as timestamp) as deleted_at,
+        {% endif %}
+        -- Archive-feed marker (rev-4): true only on tombstones the
+        -- archived sweep emitted. Dedup-internal; dropped from the
+        -- final output below.
+        {% if has_archive_feed %}
+        coalesce(_from_archive_feed, false) as from_archive_feed
+        {% else %}
+        false as from_archive_feed
         {% endif %}
     from
         {{ contacts_src }}
@@ -66,15 +76,41 @@ unique_contacts as (
 --          tombstone (deleted_at = archive time, later than the live
 --          updated_at) wins the dedup and the contact stays flagged deleted.
 --          A later live update (updated_at after deleted_at) restores it.
+--          On an exact timestamp tie the archive-feed marker decides
+--          (from_archive_feed desc, rev-4): a genuine tombstone from the
+--          archived sweep wins deterministically, while an unmarked
+--          tombstone loses to the live row (is_deleted asc). The
+--          unmarked case is the legacy bogus tombstones from issue
+--          #195, where the sweep stamped every live object with
+--          deleted_at = its updated_at and the old `is_deleted desc`
+--          tie-break flagged 75 of 76 contacts deleted.
+--          Caveat (pre-refresh only): this model's updated_at is
+--          properties__lastmodifieddate, while a bogus tombstone's
+--          deleted_at came from top-level updatedAt — if those differ
+--          with deleted_at later, the bogus tombstone still wins on
+--          the first key. The fixtures set them equal and prod
+--          evidence suggests it held; the post-merge full refresh
+--          clears the bogus tombstones regardless.
 
     {{ dbt_utils.deduplicate(
         relation='contacts',
         partition_by='contact_id',
-        order_by='coalesce(deleted_at, updated_at) desc, coalesce(is_deleted, false) desc'
+        order_by='coalesce(deleted_at, updated_at) desc, from_archive_feed desc, is_deleted asc'
         )
     }}
 
 )
 
--- Final output: Clean, deduplicated contact data
-select * from unique_contacts
+-- Final output: Clean, deduplicated contact data (from_archive_feed is
+-- dedup-internal and intentionally not exposed).
+select
+    contact_id,
+    company_id,
+    email,
+    first_name,
+    last_name,
+    created_at,
+    updated_at,
+    is_deleted,
+    deleted_at
+from unique_contacts
