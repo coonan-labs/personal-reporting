@@ -543,13 +543,24 @@ def test_hubspot_pipeline(mock_hs_apis, duckdb_pipeline):
         assert len(meetings_table) == 5
 
         # Deals and tickets are standard CRM objects with the sweep
-        # enabled (Dec 2026): 5 live rows + 1 archived tombstone each.
-        for obj in ("deals", "tickets"):
+        # enabled (Dec 2026): 5 live rows + 1 archived tombstone each,
+        # carrying the mark_archived metadata (review of PR #197).
+        for obj, archived_id in (
+            ("deals", "52224432742"),
+            ("tickets", "37964176517"),
+        ):
             table = client.execute_sql(
-                f"SELECT _deleted FROM {dataset}.hubspot__{obj}",
+                f"SELECT id, _deleted, _deleted_at, _from_archive_feed "
+                f"FROM {dataset}.hubspot__{obj}",
             )
             assert len(table) == 6
-            assert sum(1 for row in table if row[0]) == 1
+            tombstones = [row for row in table if row[1]]
+            assert len(tombstones) == 1
+            assert str(tombstones[0][0]) == archived_id
+            # dlt normalizes _deleted_at to a timestamp for these
+            # tables (unlike contacts, where it stays a string).
+            assert tombstones[0][2] == datetime(2026, 8, 1, 10, 0, tzinfo=UTC)
+            assert tombstones[0][3] is True
 
 
 def test_hubspot_archived_tombstone(mock_hs_apis, duckdb_pipeline):
