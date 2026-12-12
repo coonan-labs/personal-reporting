@@ -287,8 +287,12 @@ class TestHubspotPhases:
     (
         ("contacts", True),
         ("companies", True),
+        ("deals", True),
+        ("tickets", True),
         ("contacts", False),
         ("companies", False),
+        ("deals", False),
+        ("tickets", False),
         ("meetings", False),
         ("schemas_contacts", False),
     ),
