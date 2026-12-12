@@ -542,6 +542,15 @@ def test_hubspot_pipeline(mock_hs_apis, duckdb_pipeline):
         )
         assert len(meetings_table) == 5
 
+        # Deals and tickets are standard CRM objects with the sweep
+        # enabled (Dec 2026): 5 live rows + 1 archived tombstone each.
+        for obj in ("deals", "tickets"):
+            table = client.execute_sql(
+                f"SELECT _deleted FROM {dataset}.hubspot__{obj}",
+            )
+            assert len(table) == 6
+            assert sum(1 for row in table if row[0]) == 1
+
 
 def test_hubspot_archived_tombstone(mock_hs_apis, duckdb_pipeline):
     """
@@ -958,10 +967,10 @@ def test_check_archived_sweep_counts_raises_when_guard_drops_everything(caplog):
 # objects (meetings proven by the same run; calls, communications, tasks
 # and notes per HubSpot staff confirmation that the endpoint "doesn't
 # support listing archived engagement objects of any type"). Deals and
-# tickets are standard objects, but their archived GET was never
-# exercised — that e2e run aborted at meetings before reaching them —
-# so they are gated off (fail closed) until an e2e run proves them; a
-# single 400 aborts the whole HubSpot load.
+# tickets were gated off (fail closed) after that run aborted at
+# meetings before reaching them, and enabled in Dec 2026 with the e2e
+# HubSpot refresh in the enabling PR as the proof; a single 400 aborts
+# the whole HubSpot load.
 ARCHIVED_LIST_SUPPORT = {
     "contacts": True,
     "companies": True,
@@ -970,8 +979,8 @@ ARCHIVED_LIST_SUPPORT = {
     "communications": False,
     "tasks": False,
     "notes": False,
-    "deals": False,
-    "tickets": False,
+    "deals": True,
+    "tickets": True,
 }
 
 
