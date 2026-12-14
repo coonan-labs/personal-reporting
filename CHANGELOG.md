@@ -1,6 +1,35 @@
 # CHANGELOG
 
 
+## v0.2.2 (2026-12-14)
+
+### Bug Fixes
+
+- **hubspot**: Enable archived sweep for deals and tickets
+  ([#197](https://github.com/coonan-labs/personal-reporting/pull/197),
+  [`ef6d6cb`](https://github.com/coonan-labs/personal-reporting/commit/ef6d6cb9301cb7791519d822356010fd0f1ebdf6))
+
+### Documentation
+
+- **ci**: Monthly reconciliation comment covers deals/tickets sweep
+  ([#197](https://github.com/coonan-labs/personal-reporting/pull/197),
+  [`ef6d6cb`](https://github.com/coonan-labs/personal-reporting/commit/ef6d6cb9301cb7791519d822356010fd0f1ebdf6))
+
+- **hubspot**: Update sweep docs for deals/tickets, strengthen tombstone assertions
+  ([#197](https://github.com/coonan-labs/personal-reporting/pull/197),
+  [`ef6d6cb`](https://github.com/coonan-labs/personal-reporting/commit/ef6d6cb9301cb7791519d822356010fd0f1ebdf6))
+
+### Testing
+
+- **hubspot**: Cover deals/tickets in two-run refresh test
+  ([#197](https://github.com/coonan-labs/personal-reporting/pull/197),
+  [`ef6d6cb`](https://github.com/coonan-labs/personal-reporting/commit/ef6d6cb9301cb7791519d822356010fd0f1ebdf6))
+
+- **hubspot**: Parametrize full-refresh pin over swept objects
+  ([#197](https://github.com/coonan-labs/personal-reporting/pull/197),
+  [`ef6d6cb`](https://github.com/coonan-labs/personal-reporting/commit/ef6d6cb9301cb7791519d822356010fd0f1ebdf6))
+
+
 ## v0.2.1 (2026-12-12)
 
 ### Bug Fixes
