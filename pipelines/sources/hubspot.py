@@ -135,7 +135,10 @@ def mark_archived(row: dict) -> dict:
     (`properties__lastmodifieddate` / `properties__hs_lastmodifieddate`),
     so the re-timing is vestigial there. It is kept so the
     tombstone's top-level `updatedAt` stays consistent with its
-    `_deleted_at`.
+    `_deleted_at`. Deals/tickets tombstones land in raw only (no
+    staging model yet); a future staging model for them must apply
+    the same latest-wins dedup with the `_from_archive_feed`
+    tie-break, or live+tombstone duplicates will leak through.
     """
     archived_at = (
         row["archivedAt"] if _is_archived_at(row.get("archivedAt")) else row.get("updatedAt")
@@ -307,10 +310,11 @@ def hubspot_source(
             that writes deletion tombstones (`_deleted`, `_deleted_at`,
             `_from_archive_feed`) into the same raw table — but only for
             objects whose `archived_list_supported` flag is true in
-            `hs_config.yml` (currently contacts and companies only; the
-            flag's rationale lives in that file's header). Defaults to
-            True, including in the e2e test, which exercises the live
-            archived GET for contacts and companies; only the
+            `hs_config.yml` (the standard CRM objects: contacts,
+            companies, deals, tickets; the flag's rationale lives in
+            that file's header). Defaults to True, including in the e2e
+            test, which exercises the live archived GET for those
+            objects; only the
             integration test disables it, to avoid paging all archives
             in its narrow window. Note: a selective run via
             `with_resources("hubspot__contacts")` does NOT auto-include

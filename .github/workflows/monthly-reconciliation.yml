@@ -5,11 +5,12 @@ name: monthly-reconciliation
 # Notion and Google Health have no read-side delete feed, so deletions in
 # those sources are only picked up by a periodic full refresh
 # (truncate-and-load). HubSpot's archived sweep (Phase 1) captures
-# deletions continuously for contacts and companies, but the GET list
+# deletions continuously for the standard CRM objects (contacts,
+# companies, deals, tickets), but the GET list
 # endpoint 400s for engagement objects, so engagement deletions are
 # only picked up by a full refresh too — HubSpot is refreshed here
 # (drop_data) for that reason (PR #196, rev-3). The refresh also
-# re-pages the contacts/companies archives and clears the accumulated
+# re-pages the standard-object archives and clears the accumulated
 # raw tombstone rows, which is the bound on sweep growth.
 #
 # Runs on the first Sunday of each month at 02:00 UTC. GitHub Actions cron

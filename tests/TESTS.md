@@ -43,7 +43,7 @@ Each source file (`test_notion_unit.py`, `test_hubspot_unit.py`, `test_google_he
 2. `Test*Phases::test_normalize` — `sample_resource()` from `run1_page1` fixture → `extract()` → `normalize()`, asserts table count and row count (page 1 = 3 rows; HubSpot schemas = 17 rows).
 3. `Test*Phases::test_load` — `extract()` → `normalize()` → `load()`, asserts `has_failed_jobs is False` and all packages `loaded`.
 4. `test_*_refresh(resource, increment)` (parametrized `True`/`False`) — full `pipeline.run(source)` twice: run 1 loads 5 rows (3 page 1 + 2 page 2); run 2 loads `+1` row when incremental, `+0` (replace) when full refresh.
-5. `test_*_pipeline` — all resources together, asserts per-table row counts (e.g. Notion `notion__data_source_daily_habits` = 5, HubSpot contacts/companies/meetings = 5 each).
+5. `test_*_pipeline` — all resources together, asserts per-table row counts (e.g. Notion `notion__data_source_daily_habits` = 5, HubSpot contacts/companies/deals/tickets = 6 each (5 live + 1 archived tombstone), meetings = 5 (no sweep for engagement objects)).
 
 ### Mock strategy per source (`mock_*_apis` fixtures, `responses` callbacks)
 

@@ -287,8 +287,12 @@ class TestHubspotPhases:
     (
         ("contacts", True),
         ("companies", True),
+        ("deals", True),
+        ("tickets", True),
         ("contacts", False),
         ("companies", False),
+        ("deals", False),
+        ("tickets", False),
         ("meetings", False),
         ("schemas_contacts", False),
     ),
@@ -542,6 +546,26 @@ def test_hubspot_pipeline(mock_hs_apis, duckdb_pipeline):
         )
         assert len(meetings_table) == 5
 
+        # Deals and tickets are standard CRM objects with the sweep
+        # enabled (Dec 2026): 5 live rows + 1 archived tombstone each,
+        # carrying the mark_archived metadata.
+        for obj, archived_id in (
+            ("deals", "52224432742"),
+            ("tickets", "37964176517"),
+        ):
+            table = client.execute_sql(
+                f"SELECT id, _deleted, _deleted_at, _from_archive_feed "
+                f"FROM {dataset}.hubspot__{obj}",
+            )
+            assert len(table) == 6
+            tombstones = [row for row in table if row[1]]
+            assert len(tombstones) == 1
+            assert str(tombstones[0][0]) == archived_id
+            # _deleted_at is declared with a timestamp hint, so it
+            # lands as a datetime, not the raw ISO string.
+            assert tombstones[0][2] == datetime(2026, 8, 1, 10, 0, tzinfo=UTC)
+            assert tombstones[0][3] is True
+
 
 def test_hubspot_archived_tombstone(mock_hs_apis, duckdb_pipeline):
     """
@@ -594,7 +618,8 @@ def test_hubspot_archived_tombstone(mock_hs_apis, duckdb_pipeline):
     )
 
 
-def test_hubspot_full_refresh_keeps_live_rows_and_tombstones(mock_hs_apis, duckdb_pipeline):
+@pytest.mark.parametrize("obj", ["contacts", "deals", "tickets"])
+def test_hubspot_full_refresh_keeps_live_rows_and_tombstones(mock_hs_apis, duckdb_pipeline, obj):
     """A full refresh must not let the sweep truncate the live rows.
 
     The monthly reconciliation runs HubSpot with refresh="drop_data"
@@ -603,30 +628,29 @@ def test_hubspot_full_refresh_keeps_live_rows_and_tombstones(mock_hs_apis, duckd
     (rev-3/rev-7). That is only safe if dlt truncates once per table
     per load package, not once per resource — otherwise whichever
     resource loads second would wipe the first one's rows, the same
-    silent-empty failure as issue #195. Pin the behaviour: after a
-    full refresh, the live contacts and the archived tombstone must
-    both be in the table.
+    silent-empty failure as issue #195. Pin the behaviour for every
+    swept object: after a full refresh, the live rows and the archived
+    tombstone must both be in the table.
     """
     # GIVEN
-    mock_hs_apis(endpoints=["contacts", "contacts_archived"])
+    mock_hs_apis(endpoints=[obj, f"{obj}_archived"])
     dataset = duckdb_pipeline.dataset_name
 
     # WHEN
     # Run live + archived exactly as the monthly full refresh does.
-    source = hubspot_source().with_resources("hubspot__contacts", "hubspot__contacts_archived")
+    source = hubspot_source().with_resources(f"hubspot__{obj}", f"hubspot__{obj}_archived")
     info = duckdb_pipeline.run(source, write_disposition="replace", refresh="drop_data")
 
     # THEN
     assert info.has_failed_jobs is False
     with duckdb_pipeline.sql_client() as client:
         live = client.execute_sql(
-            f"SELECT count(*) FROM {dataset}.hubspot__contacts "
-            "WHERE coalesce(_deleted, false) = false"
+            f"SELECT count(*) FROM {dataset}.hubspot__{obj} WHERE coalesce(_deleted, false) = false"
         )
         tombstones = client.execute_sql(
-            f"SELECT count(*) FROM {dataset}.hubspot__contacts WHERE _deleted = true"
+            f"SELECT count(*) FROM {dataset}.hubspot__{obj} WHERE _deleted = true"
         )
-    # 5 live contacts from the run1 fixtures survive the replace.
+    # 5 live rows from the run1 fixtures survive the replace.
     assert live[0][0] == 5
     # And the archived tombstone landed in the same table.
     assert tombstones[0][0] == 1
@@ -958,10 +982,10 @@ def test_check_archived_sweep_counts_raises_when_guard_drops_everything(caplog):
 # objects (meetings proven by the same run; calls, communications, tasks
 # and notes per HubSpot staff confirmation that the endpoint "doesn't
 # support listing archived engagement objects of any type"). Deals and
-# tickets are standard objects, but their archived GET was never
-# exercised — that e2e run aborted at meetings before reaching them —
-# so they are gated off (fail closed) until an e2e run proves them; a
-# single 400 aborts the whole HubSpot load.
+# tickets were gated off (fail closed) after that run aborted at
+# meetings before reaching them, and enabled in Dec 2026 with the e2e
+# HubSpot refresh in the enabling PR as the proof; a single 400 aborts
+# the whole HubSpot load.
 ARCHIVED_LIST_SUPPORT = {
     "contacts": True,
     "companies": True,
@@ -970,8 +994,8 @@ ARCHIVED_LIST_SUPPORT = {
     "communications": False,
     "tasks": False,
     "notes": False,
-    "deals": False,
-    "tickets": False,
+    "deals": True,
+    "tickets": True,
 }
 
 
