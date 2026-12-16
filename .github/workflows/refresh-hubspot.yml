@@ -1,7 +1,7 @@
 name: run hubSpot pipeline
 on:
   schedule:
-    - cron: '0 2 * * 1' # monday at 2 AM UTC
+    - cron: '17 2 * * 1' # monday 02:17 UTC (off the top of the hour: scheduler delay)
   workflow_dispatch:
     inputs:
       target:
