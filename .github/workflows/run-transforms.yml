@@ -1,7 +1,7 @@
 name: run dbt transformations
 on:
   schedule:
-    - cron: '0 6 * * 1' # monday at 6 AM UTC
+    - cron: '47 6 * * 1' # monday 06:47 UTC (off the top of the hour: scheduler delay)
   workflow_dispatch:
     inputs:
       target:
