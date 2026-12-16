@@ -13,7 +13,7 @@ name: monthly-reconciliation
 # re-pages the standard-object archives and clears the accumulated
 # raw tombstone rows, which is the bound on sweep growth.
 #
-# Runs on the first Sunday of each month at 02:00 UTC. GitHub Actions cron
+# Runs on the first Sunday of each month at 02:27 UTC. GitHub Actions cron
 # cannot express "first Sunday" directly, so the schedule fires every
 # Sunday and the first-Sunday gate below skips the load on other Sundays.
 # Requires Phase 0 (`refresh="drop_data"`): a `--full` run against a
@@ -25,7 +25,7 @@ name: monthly-reconciliation
 
 on:
   schedule:
-    - cron: '0 2 * * 0' # every Sunday at 02:00 UTC; gated to the first Sunday
+    - cron: '27 2 * * 0' # every Sunday 02:27 UTC (off the top of the hour: scheduler delay); gated to the first Sunday
   workflow_dispatch:
     inputs:
       target:
