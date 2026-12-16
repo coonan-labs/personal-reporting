@@ -1,7 +1,7 @@
 name: run google health pipeline
 on:
   schedule:
-    - cron: '0 5 * * 1' # monday at 5 AM UTC
+    - cron: '37 5 * * 1' # monday 05:37 UTC (off the top of the hour: scheduler delay)
   workflow_dispatch:
     inputs:
       target:
