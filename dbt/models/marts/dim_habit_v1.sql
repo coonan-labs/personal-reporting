@@ -1,13 +1,20 @@
 -- ============================================================================
 -- MART LAYER: Habit Dimension (goal master)
 -- ============================================================================
--- Purpose: One row per tracked discipline, carrying the goal targets and
---          thresholds used to evaluate completion on fct_habit_occurrence. SCD
---          type 1 (current snapshot). The canonical habit_key doubles as the
---          surrogate key because it is unique and immutable.
+-- Purpose: One row per tracked discipline per effective period, carrying the
+--          goal targets and thresholds used to evaluate completion on
+--          fct_habit_occurrence. Yearly reference rows (a new Notion row per
+--          year, distinguished by start_date) keep target/threshold history:
+--          the fact resolves each occurrence against the row effective on
+--          its date, so a new year's targets are not retroactive. The
+--          primary key is (habit_key, start_date); rows without a start
+--          date and the UNKNOWN sentinel use 1900-01-01 so the key is never
+--          null. is_active is carried for reporting but never filtered on:
+--          a superseded yearly row may be inactive by formula while still
+--          governing its period.
 --
 -- Source: stg_notion__habit_reference
--- Output: One row per habit (plus an UNKNOWN sentinel row)
+-- Output: One row per habit per effective period (plus an UNKNOWN sentinel)
 -- ============================================================================
 
 with
@@ -26,7 +33,10 @@ stg_notion__habit_reference as (
         cast(threshold as numeric(38, 9)) as threshold,
         coalesce(is_below_threshold, false) as is_below_threshold,
         coalesce(is_active, false) as is_active,
-        cast(start_date as date) as start_date
+        coalesce(
+            cast(start_date as date), cast('1900-01-01' as date)
+        ) as start_date,
+        cast(end_date as date) as end_date
     from {{ ref('stg_notion__habit_reference') }}
 
 ),
@@ -46,7 +56,8 @@ sentinel as (
         cast(null as numeric(38, 9)) as threshold,
         false as is_below_threshold,
         false as is_active,
-        cast(null as date) as start_date
+        cast('1900-01-01' as date) as start_date,
+        cast(null as date) as end_date
 
 ),
 
@@ -64,7 +75,8 @@ final as (
         threshold,
         is_below_threshold,
         is_active,
-        start_date
+        start_date,
+        end_date
     from stg_notion__habit_reference
     union all
     select
@@ -79,7 +91,8 @@ final as (
         threshold,
         is_below_threshold,
         is_active,
-        start_date
+        start_date,
+        end_date
     from sentinel
 
 )

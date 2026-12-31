@@ -207,7 +207,7 @@ models:
         description: The source system that tracks the habit.
         data_type: string
       - name: target_pct
-        description: Completion target as a percentage integer (e.g. 80 = 80%).
+        description: Completion target as a fraction (e.g. 0.80 = 80%).
         data_type: numeric
       - name: threshold
         description: Numeric threshold for number habits.
@@ -221,7 +221,14 @@ models:
         data_tests:
           - not_null
       - name: start_date
-        description: The date the habit tracking started.
+        description: >-
+          Start of this reference row's effective period (yearly rows carry
+          their year's start date).
+        data_type: date
+      - name: end_date
+        description: >-
+          End of this reference row's effective period; null while the row
+          is the current one for the habit.
         data_type: date
       - name: created_at
         description: When the reference page was created.

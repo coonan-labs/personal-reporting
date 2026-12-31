@@ -54,27 +54,34 @@ models:
         data_type: boolean
   - name: dim_habit
     description: >
-      Habit goal master, one row per tracked discipline with the targets and
-      thresholds used to evaluate completion. SCD type 1.
+      Habit goal master, one row per tracked discipline per effective
+      period (yearly reference rows) with the targets and thresholds used
+      to evaluate completion. Keyed by (habit_key, start_date).
     versions:
       - v: 1
         defined_in: dim_habit_v1
         description: >
-          Habit goal master, one row per tracked discipline with the targets and
-          thresholds used to evaluate completion. SCD type 1.
+          Habit goal master, one row per tracked discipline per effective
+          period (yearly reference rows) with the targets and thresholds
+          used to evaluate completion. Keyed by (habit_key, start_date).
     constraints:
       - type: primary_key
         warn_unenforced: false
         columns:
           - habit_key
+          - start_date
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - habit_key
+              - start_date
     columns:
       - name: habit_key
         description: >
-          Canonical habit business key (did_*, met_*, snake_case), used directly
-          as the surrogate key.
+          Canonical habit business key (did_*, met_*, snake_case). Repeats
+          across yearly reference rows; unique with start_date.
         data_type: string
-        data_tests:
-          - unique
         constraints:
           - type: not_null
       - name: source_id
@@ -105,10 +112,24 @@ models:
         description: Whether the threshold comparison is inverted for this habit.
         data_type: boolean
       - name: is_active
-        description: Whether the habit goal is currently active.
+        description: >-
+          Whether the habit goal is currently active. Superseded yearly rows
+          may be inactive while still governing their period; never filter
+          completion resolution on this flag.
         data_type: boolean
       - name: start_date
-        description: Date the habit goal started being tracked.
+        description: >-
+          Start of this row's effective period. 1900-01-01 for the UNKNOWN
+          sentinel and reference rows without a start date.
+        data_type: date
+        data_tests:
+          - not_null
+        constraints:
+          - type: not_null
+      - name: end_date
+        description: >-
+          End of this row's effective period; null while it is the current
+          row for the habit.
         data_type: date
   - name: dim_person
     description: >
