@@ -56,31 +56,37 @@ models:
     description: >
       Habit goal master, one row per tracked discipline per effective
       period (yearly reference rows) with the targets and thresholds used
-      to evaluate completion. Keyed by (habit_key, start_date).
+      to evaluate completion. Keyed by the surrogate habit_period_key;
+      habit_key is the natural key.
     versions:
       - v: 1
         defined_in: dim_habit_v1
         description: >
           Habit goal master, one row per tracked discipline per effective
           period (yearly reference rows) with the targets and thresholds
-          used to evaluate completion. Keyed by (habit_key, start_date).
+          used to evaluate completion. Keyed by the surrogate
+          habit_period_key; habit_key is the natural key.
     constraints:
       - type: primary_key
         warn_unenforced: false
         columns:
-          - habit_key
-          - start_date
-    data_tests:
-      - dbt_utils.unique_combination_of_columns:
-          arguments:
-            combination_of_columns:
-              - habit_key
-              - start_date
+          - habit_period_key
     columns:
+      - name: habit_period_key
+        description: >
+          Surrogate primary key for one habit effective period, hashed
+          from (habit_key, start_date) via generate_surrogate_key.
+        data_type: string
+        data_tests:
+          - unique
+        constraints:
+          - type: not_null
       - name: habit_key
         description: >
-          Canonical habit business key (did_*, met_*, snake_case). Repeats
-          across yearly reference rows; unique with start_date.
+          Canonical habit natural/business key (did_*, met_*,
+          snake_case) the fact resolves on. Repeats across yearly
+          reference rows; unique with start_date, which the surrogate
+          habit_period_key hashes.
         data_type: string
         constraints:
           - type: not_null

@@ -69,8 +69,7 @@ Weekly (HubSpot count): `met_1to1`, `met_group`.
 ## Dimensions (5)
 
 Dimension primary keys are **surrogate keys** named with the `_key` suffix (hashed
-string via `dbt_utils.generate_surrogate_key`, except where a stable business key is
-used directly — see `dim_habit`). Natural source IDs are kept for lineage. Sentinel
+string via `dbt_utils.generate_surrogate_key`). Natural source IDs are kept for lineage. Sentinel
 rows `UNKNOWN` / `NOT_APPLICABLE` are always created so fact foreign keys are
 **never NULL** (Kimball rule #6). Foreign keys are listed immediately after the
 primary key.
@@ -106,7 +105,8 @@ period.
 
 | Column | Type | Notes |
 |---|---|---|
-| `habit_key` | PK (with `start_date`) | string; the canonical business key (`did_*`, `met_*`, snake_case names). It repeats across yearly reference rows, so the primary key is (`habit_key`, `start_date`) |
+| `habit_period_key` | PK | string; surrogate hashed from (`habit_key`, `start_date`) |
+| `habit_key` | string | the canonical natural/business key (`did_*`, `met_*`, snake_case names); repeats across yearly reference rows |
 | `source_id` | string | Notion `page_id` (lineage) |
 | `habit_name` | string | e.g. "Workout", "Sleep Minutes" |
 | `category` | string | Faith / Life / Health / Community / Work |
@@ -357,9 +357,10 @@ rows in the habit fact with detail in the health-session fact.
    (`int_habits` keeps only meetings/calls) but ARE present in `fct_engagement`, so
    channel-level relationship reporting is possible while habit adherence follows the
    existing definition.
-6. **`dim_habit` key.** The canonical `habit_key` plus `start_date` is the
-   dimension primary key (one row per habit per effective period); no separate
-   hash is generated.
+6. **`dim_habit` key.** One row per habit per effective period, keyed by the
+   surrogate `habit_period_key` hashed from (`habit_key`, `start_date`) —
+   every table carries a single-column unique key (enforced by dbt-bouncer).
+   `habit_key` remains the natural key the fact resolves on.
 
 ## Subsequent implementation steps
 

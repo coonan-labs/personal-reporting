@@ -6,10 +6,14 @@
 --          fct_habit_occurrence. Yearly reference rows (a new Notion row per
 --          year, distinguished by start_date) keep target/threshold history:
 --          the fact resolves each occurrence against the row effective on
---          its date, so a new year's targets are not retroactive. The
---          primary key is (habit_key, start_date); rows without a start
---          date and the UNKNOWN sentinel use 1900-01-01 so the key is never
---          null. is_active is carried for reporting but never filtered on:
+--          its date, so a new year's targets are not retroactive. Per the
+--          project convention every table carries a single-column unique
+--          key, so the primary key is the surrogate habit_period_key,
+--          hashed from (habit_key, start_date); habit_key stays the
+--          natural/business key the fact resolves on and repeats across
+--          periods. Rows without a start date and the UNKNOWN sentinel use
+--          1900-01-01 so the hash inputs are never null. is_active is
+--          carried for reporting but never filtered on:
 --          a superseded yearly row may be inactive by formula while still
 --          governing its period.
 --
@@ -36,7 +40,13 @@ stg_notion__habit_reference as (
         coalesce(
             cast(start_date as date), cast('1900-01-01' as date)
         ) as start_date,
-        cast(end_date as date) as end_date
+        cast(end_date as date) as end_date,
+        {{
+            dbt_utils.generate_surrogate_key([
+                'habit_key',
+                "coalesce(cast(start_date as date), cast('1900-01-01' as date))",
+            ])
+        }} as habit_period_key
     from {{ ref('stg_notion__habit_reference') }}
 
 ),
@@ -57,13 +67,19 @@ sentinel as (
         false as is_below_threshold,
         false as is_active,
         cast('1900-01-01' as date) as start_date,
-        cast(null as date) as end_date
+        cast(null as date) as end_date,
+        {{
+            dbt_utils.generate_surrogate_key([
+                "'UNKNOWN_HABIT'", "cast('1900-01-01' as date)"
+            ])
+        }} as habit_period_key
 
 ),
 
 final as (
 
     select
+        habit_period_key,
         habit_key,
         page_id as source_id,
         habit_name,
@@ -80,6 +96,7 @@ final as (
     from stg_notion__habit_reference
     union all
     select
+        habit_period_key,
         habit_key,
         page_id as source_id,
         habit_name,
