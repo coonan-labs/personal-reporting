@@ -39,6 +39,12 @@ jobs:
       - uses: anomalyco/opencode/github@2410593023d2c61f05123c9b0faf189a28dfbeee # pinned revision
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          # Pin the CLI to the last v1 release: this pinned action is a
+          # v1 wrapper invoking `opencode github run`, removed in CLI
+          # v2, but it installs the latest CLI by default, so unpinned
+          # runs fail with 'Unexpected positional argument: "run"'.
+          # Remove the pin when the workflows migrate to CLI v2.
+          VERSION: "1.19.6"
           OPENCODE_CONFIG_CONTENT: |
             {
               "permission": {
