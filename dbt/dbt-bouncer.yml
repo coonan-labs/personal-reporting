@@ -75,8 +75,11 @@ manifest_checks:
     description: Every model must be backed by at least one data test.
     min_model_test_coverage_pct: 100
   - name: check_model_has_unique_test
-    description: Every model must assert uniqueness on a single-column grain key.
-    accepted_uniqueness_tests: [unique]
+    description: >-
+      Every model must assert uniqueness on its grain key, whether that
+      grain is a single column or a combination (e.g. dim_habit's
+      habit_key + start_date yearly periods).
+    accepted_uniqueness_tests: [unique, dbt_utils.unique_combination_of_columns]
   - name: check_model_columns_have_types
     description: Documented columns must declare a data_type, a prerequisite for contracts.
   - name: check_model_has_constraints
