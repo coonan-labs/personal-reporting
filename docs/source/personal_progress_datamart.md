@@ -97,15 +97,19 @@ A sentinel row with `date_key = '1900-01-01'` is included so fact date keys are 
 Grain: one row per habit per effective period. Yearly reference rows (a new
 Notion row per year, distinguished by `start_date`) keep target/threshold
 history; `fct_habit_occurrence` resolves each occurrence against the row
-effective on its date (latest `start_date <= habit_date`, respecting
-`end_date`; occurrences before the earliest `start_date` fall back to the
-earliest row). `is_active` is never filtered on during resolution: a
+effective on its date (latest `start_date <= habit_date`, regardless of
+`end_date`, so a gap after an `end_date` keeps the last started rule;
+occurrences before the earliest `start_date` fall back to the earliest
+row). Joining the fact to `dim_habit` on `habit_key` alone fans out
+across yearly rows — downstream joins must resolve the period row
+effective on the occurrence date (a `habit_period_key` FK on the fact is
+deferred). `is_active` is never filtered on during resolution: a
 superseded yearly row may be inactive by formula while still governing its
 period.
 
 | Column | Type | Notes |
 |---|---|---|
-| `habit_period_key` | PK | string; surrogate hashed from (`habit_key`, `start_date`) |
+| `habit_period_key` | PK | string; surrogate hashed from (`habit_key`, `start_date`); literal `UNKNOWN_HABIT` on the sentinel row |
 | `habit_key` | string | the canonical natural/business key (`did_*`, `met_*`, snake_case names); repeats across yearly reference rows |
 | `source_id` | string | Notion `page_id` (lineage) |
 | `habit_name` | string | e.g. "Workout", "Sleep Minutes" |
@@ -118,7 +122,7 @@ period.
 | `is_below_threshold` | bool | invert comparison for `<=` habits |
 | `is_active` | bool | whether currently tracked (superseded yearly rows may be inactive) |
 | `start_date` | date | start of this row's effective period (`1900-01-01` for the sentinel and rows without a start date) |
-| `end_date` | date | end of this row's effective period; null while it is the current row |
+| `end_date` | date | end of this row's effective period; null while it is the current row; documentary for resolution (latest started row wins) |
 
 Carrying `target_pct` / `threshold` in the dimension is what turns the datamart
 into a goal-adherence model: completion measures on the fact are compared against
@@ -184,7 +188,7 @@ month-start), matching `int_habits`.
 |---|---|---|
 | `habit_occurrence_key` | PK | string; surrogate |
 | `date_key` | FK | → `dim_date`; `habit_date` (day, week-start, or month-start) |
-| `habit_key` | FK | → `dim_habit` |
+| `habit_key` | string | natural key of the tracked habit; **not** an FK to one `dim_habit` row (one row per habit per period) — resolve the period row effective on `habit_date`, joining on `habit_key` alone fans out |
 | `habit_period` | string | degenerate: day / week / month |
 | `source_id` | string | lineage: Notion `page_id`, cast date, or engagement id |
 | `habit_value` | numeric | measure; 1/0 for tickbox, value for numbers/counts |
@@ -305,9 +309,9 @@ alike.
 |---|---|---|
 | Habit completion | completion_rate = `sum(is_complete) / count(*)` per habit per week/month/year, `where is_active` | `fct_habit_occurrence` + `dim_date` |
 | Habit completion | streak of consecutive complete weeks/months | `fct_habit_occurrence` |
-| Adherence | `target_met` = completion_rate `>= dim_habit.target_pct` | completion_rate + `dim_habit` |
+| Adherence | `target_met` = completion_rate `>= dim_habit.target_pct` | completion_rate + period-resolved `dim_habit` row (effective on the occurrence date; never join on `habit_key` alone) |
 | Adherence | gap = `target_pct - completion_rate`; % of active goals met | above |
-| Adherence | below-threshold alert for number habits (`is_below_threshold`) | `fct_habit_occurrence` + `dim_habit` |
+| Adherence | below-threshold alert for number habits (`is_below_threshold`) | `fct_habit_occurrence` + period-resolved `dim_habit` row |
 | Relationship | 1:1 / group / synchronous / async engagements per week | `fct_engagement` (distinct `engagement_id`) |
 | Relationship | distinct contacts met per month; contacts by group or tier | `fct_engagement` + `dim_person`/`dim_group` |
 | Relationship | tier cadence adherence = engagements per tier per `cadence_period` vs `cadence_value` | `fct_engagement` + `dim_group` + `dim_group_tier` |

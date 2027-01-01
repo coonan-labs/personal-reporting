@@ -75,7 +75,8 @@ models:
       - name: habit_period_key
         description: >
           Surrogate primary key for one habit effective period, hashed
-          from (habit_key, start_date) via generate_surrogate_key.
+          from (habit_key, start_date) via generate_surrogate_key. The
+          UNKNOWN sentinel row carries the literal 'UNKNOWN_HABIT'.
         data_type: string
         data_tests:
           - unique
@@ -135,7 +136,10 @@ models:
       - name: end_date
         description: >-
           End of this row's effective period; null while it is the current
-          row for the habit.
+          row for the habit. Documentary for resolution: the fact picks
+          the latest start_date on/before the occurrence date regardless
+          of end_date, so a gap after end_date keeps this row's rule
+          until a newer row starts.
         data_type: date
   - name: dim_person
     description: >
@@ -320,7 +324,13 @@ models:
         constraints:
           - type: not_null
       - name: habit_key
-        description: Foreign key to dim_habit identifying the tracked habit.
+        description: >-
+          Natural key of the tracked habit. Not a foreign key to a single
+          dim_habit row: dim_habit carries one row per habit per effective
+          period, so joining on habit_key alone fans out across yearly
+          rows. Resolve the period row effective on the occurrence date
+          (latest start_date <= habit_date) instead; a habit_period_key
+          foreign key on this fact is deferred.
         data_type: string
         constraints:
           - type: not_null

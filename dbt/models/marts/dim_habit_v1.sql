@@ -11,8 +11,10 @@
 --          key, so the primary key is the surrogate habit_period_key,
 --          hashed from (habit_key, start_date); habit_key stays the
 --          natural/business key the fact resolves on and repeats across
---          periods. Rows without a start date and the UNKNOWN sentinel use
---          1900-01-01 so the hash inputs are never null. is_active is
+--          periods. Rows without a start date use 1900-01-01 so the hash
+--          inputs are never null; the UNKNOWN sentinel carries the literal
+--          'UNKNOWN_HABIT' habit_period_key, matching the other dims'
+--          sentinel keys. is_active is
 --          carried for reporting but never filtered on:
 --          a superseded yearly row may be inactive by formula while still
 --          governing its period.
@@ -40,18 +42,36 @@ stg_notion__habit_reference as (
         coalesce(
             cast(start_date as date), cast('1900-01-01' as date)
         ) as start_date,
-        cast(end_date as date) as end_date,
-        {{
-            dbt_utils.generate_surrogate_key([
-                'habit_key',
-                "coalesce(cast(start_date as date), cast('1900-01-01' as date))",
-            ])
-        }} as habit_period_key
+        cast(end_date as date) as end_date
     from {{ ref('stg_notion__habit_reference') }}
 
 ),
 
--- Transform CTEs: add the UNKNOWN sentinel and shape the output columns
+-- Transform CTEs: surrogate key over the coalesced start_date
+habit_periods as (
+
+    select
+        habit_key,
+        page_id,
+        habit_name,
+        category,
+        frequency,
+        habit_type,
+        source,
+        target_pct,
+        threshold,
+        is_below_threshold,
+        is_active,
+        start_date,
+        end_date,
+        {{
+            dbt_utils.generate_surrogate_key(['habit_key', 'start_date'])
+        }} as habit_period_key
+    from stg_notion__habit_reference
+
+),
+
+-- Add the UNKNOWN sentinel and shape the output columns
 sentinel as (
 
     select
@@ -68,11 +88,7 @@ sentinel as (
         false as is_active,
         cast('1900-01-01' as date) as start_date,
         cast(null as date) as end_date,
-        {{
-            dbt_utils.generate_surrogate_key([
-                "'UNKNOWN_HABIT'", "cast('1900-01-01' as date)"
-            ])
-        }} as habit_period_key
+        'UNKNOWN_HABIT' as habit_period_key
 
 ),
 
@@ -93,7 +109,7 @@ final as (
         is_active,
         start_date,
         end_date
-    from stg_notion__habit_reference
+    from habit_periods
     union all
     select
         habit_period_key,

@@ -4,8 +4,9 @@
 -- Purpose: One row per habit occurrence per tracking period, with completion
 --          resolved against the dim_habit row effective on the occurrence
 --          date (yearly reference rows: latest start_date <= habit_date,
---          respecting end_date; occurrences before the earliest start_date
---          fall back to the earliest row).
+--          regardless of end_date, so a gap after an end_date keeps the
+--          last started rule; occurrences before the earliest start_date
+--          and null habit_dates fall back to the earliest row).
 --
 -- Sources: int_habits (occurrences), dim_habit (goal rules), dim_date (keys)
 -- Output: One row per habit occurrence
@@ -102,42 +103,36 @@ dim_habit as (
         habit_type,
         threshold,
         is_below_threshold,
-        start_date,
-        end_date
+        start_date
     from {{ ref('dim_habit', v=1) }}
 
 ),
 
 -- Effective goal rule per occurrence: dim_habit carries one row per habit
 -- per effective period (yearly reference rows), so the join must pick
--- exactly one. Preference order: (1) the row effective on habit_date --
--- latest start_date <= habit_date with end_date null or >= habit_date;
--- (2) the latest row that started on/before habit_date but has ended (a
--- gap after an end_date keeps the last known rule rather than UNKNOWN);
--- (3) the earliest future row, so occurrences before the earliest
--- start_date keep resolving against the earliest rule as they did when
--- dim_habit was one row per habit. A null habit_date resolves against the
--- earliest row. is_active is deliberately not filtered: a superseded
--- yearly row may be inactive by formula while governing its period.
+-- exactly one. Among rows that have started (start_date <= habit_date)
+-- the latest start_date wins regardless of end_date: a newer bounded row
+-- supersedes an older open-ended row, and a gap after its end_date keeps
+-- that last started rule rather than reverting to the older row or
+-- UNKNOWN. Occurrences before the earliest start_date fall back to the
+-- earliest row, as they did when dim_habit was one row per habit; a null
+-- habit_date coalesces to 1900-01-01 and takes the same earliest-row
+-- fallback. end_date is therefore documentary (validated >= start_date
+-- by a singular test), not a resolution input. is_active is deliberately
+-- not filtered: a superseded yearly row may be inactive by formula while
+-- governing its period.
 ranked_habit_rules as (
 
     select
-        h.habit_key as habit_occurrence_key,
+        h.habit_occurrence_key,
         g.habit_key,
         g.habit_type,
         g.threshold,
         g.is_below_threshold,
         row_number() over (
-            partition by h.habit_key
+            partition by h.habit_occurrence_key
             order by
-                case
-                    when g.start_date <= h.effective_date
-                        and (g.end_date is null or h.effective_date <= g.end_date)
-                        then 0
-                    when g.start_date <= h.effective_date
-                        then 1
-                    else 2
-                end asc,
+                case when g.start_date <= h.effective_date then 0 else 1 end asc,
                 case
                     when g.start_date <= h.effective_date
                         then g.start_date
@@ -146,7 +141,7 @@ ranked_habit_rules as (
         ) as rule_rank
     from (
         select
-            habit_key,
+            habit_key as habit_occurrence_key,
             habit,
             coalesce(habit_date, cast('1900-01-01' as date)) as effective_date
         from int_habits
