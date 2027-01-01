@@ -1,6 +1,70 @@
 # CHANGELOG
 
 
+## v0.2.3 (2027-01-01)
+
+### Bug Fixes
+
+- **ci**: Pin opencode CLI to last v1 release in opencode workflows
+  ([#209](https://github.com/coonan-labs/personal-reporting/pull/209),
+  [`8c617ea`](https://github.com/coonan-labs/personal-reporting/commit/8c617ea35f06c324c24a3eb84c1f28e9e41f3483))
+
+### Chores
+
+- **deps**: Bump actions/setup-node from 7.1.0 to 7.2.0
+  ([#193](https://github.com/coonan-labs/personal-reporting/pull/193),
+  [`fd44c8d`](https://github.com/coonan-labs/personal-reporting/commit/fd44c8d7940423e7a0065742b88c8074ab40b8c8))
+
+- **deps**: Bump actions/upload-pages-artifact from 5.0.0 to 5.0.1
+  ([#202](https://github.com/coonan-labs/personal-reporting/pull/202),
+  [`da9b41e`](https://github.com/coonan-labs/personal-reporting/commit/da9b41e8130bd3d420956f72266308d4fa766b10))
+
+- **deps**: Bump codecov/codecov-action from 7.1.1 to 7.2.0
+  ([#204](https://github.com/coonan-labs/personal-reporting/pull/204),
+  [`90c2aa2`](https://github.com/coonan-labs/personal-reporting/commit/90c2aa28793790be31079648677641e1eb0bfb9c))
+
+- **deps**: Bump godatadriven/dbt-bouncer from 4.11.0 to 4.13.0
+  ([#203](https://github.com/coonan-labs/personal-reporting/pull/203),
+  [`c9ddefd`](https://github.com/coonan-labs/personal-reporting/commit/c9ddefd5d9e65d9376a1fc5306554f9fef91c9df))
+
+- **deps**: Bump godatadriven/dbt-bouncer from 4.13.0 to 4.14.0
+  ([#205](https://github.com/coonan-labs/personal-reporting/pull/205),
+  [`f4a837b`](https://github.com/coonan-labs/personal-reporting/commit/f4a837b993933e2a56460bb5a2b30170b68d4476))
+
+- **deps**: Bump godatadriven/dbt-bouncer from 4.8.0 to 4.11.0
+  ([#199](https://github.com/coonan-labs/personal-reporting/pull/199),
+  [`19f7df3`](https://github.com/coonan-labs/personal-reporting/commit/19f7df3662003d36f9c6edad50ad4a840efd797f))
+
+- **deps**: Bump jdx/mise-action from 5.3.0 to 5.6.0
+  ([#198](https://github.com/coonan-labs/personal-reporting/pull/198),
+  [`fbbc016`](https://github.com/coonan-labs/personal-reporting/commit/fbbc016792da471e5a620c58f9b7da35bcbf7d7b))
+
+- **deps**: Bump jdx/mise-action from 5.6.0 to 5.6.2
+  ([#201](https://github.com/coonan-labs/personal-reporting/pull/201),
+  [`f4b32b0`](https://github.com/coonan-labs/personal-reporting/commit/f4b32b077d3b6d8761388e681a374d18111beb52))
+
+- **deps**: Bump jdx/mise-action from 5.6.2 to 5.7.0
+  ([#206](https://github.com/coonan-labs/personal-reporting/pull/206),
+  [`b607491`](https://github.com/coonan-labs/personal-reporting/commit/b607491a2fa2dabef9d8928d9f87e63ee5545ad9))
+
+- **deps**: Bump pyarrow ([#207](https://github.com/coonan-labs/personal-reporting/pull/207),
+  [`12b075c`](https://github.com/coonan-labs/personal-reporting/commit/12b075c5e2fcc03b38e6075be5e5f1330504324d))
+
+### Continuous Integration
+
+- Move Monday cron off the top of the hour
+  ([#200](https://github.com/coonan-labs/personal-reporting/pull/200),
+  [`5f85a77`](https://github.com/coonan-labs/personal-reporting/commit/5f85a77f5d7cbeb8f9dccf9917627c41d0fc706b))
+
+- Move Monday crons off the top of the hour
+  ([#200](https://github.com/coonan-labs/personal-reporting/pull/200),
+  [`5f85a77`](https://github.com/coonan-labs/personal-reporting/commit/5f85a77f5d7cbeb8f9dccf9917627c41d0fc706b))
+
+- Move monthly reconciliation cron off the top of the hour
+  ([#200](https://github.com/coonan-labs/personal-reporting/pull/200),
+  [`5f85a77`](https://github.com/coonan-labs/personal-reporting/commit/5f85a77f5d7cbeb8f9dccf9917627c41d0fc706b))
+
+
 ## v0.2.2 (2026-12-14)
 
 ### Bug Fixes
