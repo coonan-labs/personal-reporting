@@ -78,7 +78,7 @@ Generic, source-agnostic entities that could map to comparable source systems:
 ### Marts (`dbt/models/marts/`)
 Conformed dimensions (`dim_*_v1`) and facts (`fct_*_v1`) stored flat in `dbt/models/marts/` (no subdirectories), all with enforced contracts and versioned `_v1` SQL files:
 - `dim_date_v1`: Conformed date dimension (calendar spine + attributes, sentinel 1900-01-01)
-- `dim_habit_v1`: Habit goal master (targets/thresholds from `stg_notion__habit_reference`, sentinel `UNKNOWN_HABIT`)
+- `dim_habit_v1`: Habit goal master, one row per habit per effective period (yearly reference rows) keyed by surrogate `habit_period_key` hashed from (`habit_key`, `start_date`); `habit_key` is the natural key and repeats across periods — never join the fact to it on `habit_key` alone (fanout). Targets/thresholds from `stg_notion__habit_reference`, sentinel `UNKNOWN_HABIT`
 - `dim_person_v1`: Contact dimension with group key (sentinel `UNKNOWN_PERSON`)
 - `dim_group_v1`: HubSpot company/group dimension (sentinel `UNKNOWN_GROUP`)
 - `dim_group_tier_v1`: Group tier cadence reference from the `group_connect_cadence` seed (sentinel `UNKNOWN_TIER`)

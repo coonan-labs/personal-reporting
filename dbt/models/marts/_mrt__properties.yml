@@ -135,8 +135,9 @@ models:
           - type: not_null
       - name: end_date
         description: >-
-          End of this row's effective period; null while it is the current
-          row for the habit. Documentary for resolution: the fact picks
+          End of this row's effective period; null when the period is
+          open-ended (a superseded row may also be left open). Documentary
+          for resolution: the fact picks
           the latest start_date on/before the occurrence date regardless
           of end_date, so a gap after end_date keeps this row's rule
           until a newer row starts.

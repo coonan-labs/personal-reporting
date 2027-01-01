@@ -125,7 +125,7 @@ ranked_habit_rules as (
 
     select
         h.habit_occurrence_key,
-        g.habit_key,
+        g.habit_key as habit_natural_key,
         g.habit_type,
         g.threshold,
         g.is_below_threshold,
@@ -154,7 +154,7 @@ effective_habit_rule as (
 
     select
         habit_occurrence_key,
-        habit_key,
+        habit_natural_key,
         habit_type,
         threshold,
         is_below_threshold
@@ -204,7 +204,7 @@ current_occurrences as (
     select
         h.habit_key as habit_occurrence_key,
         coalesce(d.date_key, '1900-01-01') as date_key,
-        coalesce(g.habit_key, 'UNKNOWN_HABIT') as habit_key,
+        coalesce(g.habit_natural_key, 'UNKNOWN_HABIT') as habit_key,
         h.habit_period,
         h.source_id,
         cast(h.habit_value as numeric(38, 9)) as habit_value,

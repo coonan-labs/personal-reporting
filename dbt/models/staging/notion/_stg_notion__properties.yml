@@ -227,8 +227,8 @@ models:
         data_type: date
       - name: end_date
         description: >-
-          End of this reference row's effective period; null while the row
-          is the current one for the habit.
+          End of this reference row's effective period; null when the
+          period is open-ended (a superseded row may also be left open).
         data_type: date
       - name: created_at
         description: When the reference page was created.

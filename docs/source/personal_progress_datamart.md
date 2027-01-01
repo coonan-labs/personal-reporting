@@ -122,7 +122,7 @@ period.
 | `is_below_threshold` | bool | invert comparison for `<=` habits |
 | `is_active` | bool | whether currently tracked (superseded yearly rows may be inactive) |
 | `start_date` | date | start of this row's effective period (`1900-01-01` for the sentinel and rows without a start date) |
-| `end_date` | date | end of this row's effective period; null while it is the current row; documentary for resolution (latest started row wins) |
+| `end_date` | date | end of this row's effective period; null when open-ended (superseded rows may be left open); documentary for resolution (latest started row wins) |
 
 Carrying `target_pct` / `threshold` in the dimension is what turns the datamart
 into a goal-adherence model: completion measures on the fact are compared against
