@@ -2,7 +2,11 @@
 -- MART LAYER: Habit Occurrence Fact
 -- ============================================================================
 -- Purpose: One row per habit occurrence per tracking period, with completion
---          resolved against dim_habit.
+--          resolved against the dim_habit row effective on the occurrence
+--          date (yearly reference rows: latest start_date <= habit_date,
+--          regardless of end_date, so a gap after an end_date keeps the
+--          last started rule; occurrences before the earliest start_date
+--          and null habit_dates fall back to the earliest row).
 --
 -- Sources: int_habits (occurrences), dim_habit (goal rules), dim_date (keys)
 -- Output: One row per habit occurrence
@@ -52,10 +56,13 @@
 --          date_key filter). Rows with a null habit_date (date_key
 --          '1900-01-01') are reprocessed every run. Downstream queries must filter
 --          is_active = true; the semantic model does so.
---          Accepted risk: a change to dim_habit (e.g. a threshold change)
---          retroactively changes is_complete for all historical occurrences
---          and is not reprocessed until the monthly full refresh (see
---          docs/source/incremental-risk.md).
+--          Accepted risk: a dim_habit reference row added or changed after
+--          occurrences in its effective period were loaded (outside the
+--          trailing 14-day window) leaves those occurrences' is_complete
+--          stale until the monthly full refresh (see
+--          docs/source/incremental-risk.md). Yearly rows added before
+--          their start_date are not retroactive: each occurrence resolves
+--          against the row effective on its own date.
 -- ============================================================================
 
 {{ config(
@@ -95,8 +102,64 @@ dim_habit as (
         habit_key,
         habit_type,
         threshold,
-        is_below_threshold
+        is_below_threshold,
+        start_date
     from {{ ref('dim_habit', v=1) }}
+
+),
+
+-- Effective goal rule per occurrence: dim_habit carries one row per habit
+-- per effective period (yearly reference rows), so the join must pick
+-- exactly one. Among rows that have started (start_date <= habit_date)
+-- the latest start_date wins regardless of end_date: a newer bounded row
+-- supersedes an older open-ended row, and a gap after its end_date keeps
+-- that last started rule rather than reverting to the older row or
+-- UNKNOWN. Occurrences before the earliest start_date fall back to the
+-- earliest row, as they did when dim_habit was one row per habit; a null
+-- habit_date coalesces to 1900-01-01 and takes the same earliest-row
+-- fallback. end_date is therefore documentary (validated >= start_date
+-- by a singular test), not a resolution input. is_active is deliberately
+-- not filtered: a superseded yearly row may be inactive by formula while
+-- governing its period.
+ranked_habit_rules as (
+
+    select
+        h.habit_occurrence_key,
+        g.habit_key as habit_natural_key,
+        g.habit_type,
+        g.threshold,
+        g.is_below_threshold,
+        row_number() over (
+            partition by h.habit_occurrence_key
+            order by
+                case when g.start_date <= h.effective_date then 0 else 1 end asc,
+                case
+                    when g.start_date <= h.effective_date
+                        then g.start_date
+                end desc,
+                g.start_date asc
+        ) as rule_rank
+    from (
+        select
+            habit_key as habit_occurrence_key,
+            habit,
+            coalesce(habit_date, cast('1900-01-01' as date)) as effective_date
+        from int_habits
+    ) as h
+    inner join dim_habit as g on h.habit = g.habit_key
+
+),
+
+effective_habit_rule as (
+
+    select
+        habit_occurrence_key,
+        habit_natural_key,
+        habit_type,
+        threshold,
+        is_below_threshold
+    from ranked_habit_rules
+    where rule_rank = 1
 
 ),
 
@@ -141,7 +204,7 @@ current_occurrences as (
     select
         h.habit_key as habit_occurrence_key,
         coalesce(d.date_key, '1900-01-01') as date_key,
-        coalesce(g.habit_key, 'UNKNOWN_HABIT') as habit_key,
+        coalesce(g.habit_natural_key, 'UNKNOWN_HABIT') as habit_key,
         h.habit_period,
         h.source_id,
         cast(h.habit_value as numeric(38, 9)) as habit_value,
@@ -155,7 +218,7 @@ current_occurrences as (
         end as is_complete,
         true as is_active
     from int_habits as h
-    left join dim_habit as g on h.habit = g.habit_key
+    left join effective_habit_rule as g on h.habit_key = g.habit_occurrence_key
     left join dim_date as d on h.habit_date = d.date_day
     cross join window_start as w
     {% if is_incremental() %}

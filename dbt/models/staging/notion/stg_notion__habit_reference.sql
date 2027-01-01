@@ -7,7 +7,8 @@
 --          for joining with the habits mart.
 --
 -- Source: notion.data_source_habit_reference
--- Output: One row per discipline with metadata, targets, and habit_key
+-- Output: One row per discipline per effective period (yearly rows carry
+--          start_date/end_date) with metadata, targets, and habit_key
 -- ============================================================================
 
 with habit_reference as (
@@ -20,7 +21,7 @@ with habit_reference as (
         lower({{ json_extract_value('properties__frequency__select', "'$.name'") }}) as frequency,
         lower({{ json_extract_value('properties__type__select', "'$.name'") }}) as habit_type,
         {{ json_extract_value('properties__source__select', "'$.name'") }} as source,
-        -- Target is stored as a percentage integer (e.g. 80 = 80%)
+        -- Target is stored as a fraction (e.g. 0.80 = 80%)
         {{ cast_safe('properties__target__number', 'numeric') }} as target_pct,
         {{ cast_safe('properties__threshold__number', 'numeric') }} as threshold,
         properties__below_thresholdx__checkbox as is_below_threshold,
@@ -33,6 +34,10 @@ with habit_reference as (
             left({{ json_extract_value('properties__start_date__date', "'$.start'") }}, 10)
             as date
         ) as start_date,
+        cast(
+            left({{ json_extract_value('properties__start_date__date', "'$.end'") }}, 10)
+            as date
+        ) as end_date,
         created_time as created_at,
         last_edited_time as updated_at
     from {{ source('notion', 'data_source_habit_reference') }}
@@ -57,6 +62,7 @@ with_habit_key as (
         is_below_threshold,
         is_active,
         start_date,
+        end_date,
         created_at,
         updated_at,
         case

@@ -69,8 +69,7 @@ Weekly (HubSpot count): `met_1to1`, `met_group`.
 ## Dimensions (5)
 
 Dimension primary keys are **surrogate keys** named with the `_key` suffix (hashed
-string via `dbt_utils.generate_surrogate_key`, except where a stable business key is
-used directly — see `dim_habit`). Natural source IDs are kept for lineage. Sentinel
+string via `dbt_utils.generate_surrogate_key`). Natural source IDs are kept for lineage. Sentinel
 rows `UNKNOWN` / `NOT_APPLICABLE` are always created so fact foreign keys are
 **never NULL** (Kimball rule #6). Foreign keys are listed immediately after the
 primary key.
@@ -95,12 +94,23 @@ A sentinel row with `date_key = '1900-01-01'` is included so fact date keys are 
 
 ### `dim_habit` — the "goal" master
 
-Grain: one row per habit. **SCD type 1** (see Decisions — target history is not
-tracked, by choice).
+Grain: one row per habit per effective period. Yearly reference rows (a new
+Notion row per year, distinguished by `start_date`) keep target/threshold
+history; `fct_habit_occurrence` resolves each occurrence against the row
+effective on its date (latest `start_date <= habit_date`, regardless of
+`end_date`, so a gap after an `end_date` keeps the last started rule;
+occurrences before the earliest `start_date` fall back to the earliest
+row). Joining the fact to `dim_habit` on `habit_key` alone fans out
+across yearly rows — downstream joins must resolve the period row
+effective on the occurrence date (a `habit_period_key` FK on the fact is
+deferred). `is_active` is never filtered on during resolution: a
+superseded yearly row may be inactive by formula while still governing its
+period.
 
 | Column | Type | Notes |
 |---|---|---|
-| `habit_key` | PK | string; the canonical business key (`did_*`, `met_*`, snake_case names). It is unique and immutable, so it is used **directly as the surrogate key** — no separate hash |
+| `habit_period_key` | PK | string; surrogate hashed from (`habit_key`, `start_date`); literal `UNKNOWN_HABIT` on the sentinel row |
+| `habit_key` | string | the canonical natural/business key (`did_*`, `met_*`, snake_case names); repeats across yearly reference rows |
 | `source_id` | string | Notion `page_id` (lineage) |
 | `habit_name` | string | e.g. "Workout", "Sleep Minutes" |
 | `category` | string | Faith / Life / Health / Community / Work |
@@ -110,8 +120,9 @@ tracked, by choice).
 | `target_pct` | numeric | completion goal (e.g. 0.85 = 85% of periods) |
 | `threshold` | numeric | numeric target for number/count habits |
 | `is_below_threshold` | bool | invert comparison for `<=` habits |
-| `is_active` | bool | whether currently tracked |
-| `start_date` | date | goal start |
+| `is_active` | bool | whether currently tracked (superseded yearly rows may be inactive) |
+| `start_date` | date | start of this row's effective period (`1900-01-01` for the sentinel and rows without a start date) |
+| `end_date` | date | end of this row's effective period; null when open-ended (superseded rows may be left open); documentary for resolution (latest started row wins) |
 
 Carrying `target_pct` / `threshold` in the dimension is what turns the datamart
 into a goal-adherence model: completion measures on the fact are compared against
@@ -177,7 +188,7 @@ month-start), matching `int_habits`.
 |---|---|---|
 | `habit_occurrence_key` | PK | string; surrogate |
 | `date_key` | FK | → `dim_date`; `habit_date` (day, week-start, or month-start) |
-| `habit_key` | FK | → `dim_habit` |
+| `habit_key` | string | natural key of the tracked habit; **not** an FK to one `dim_habit` row (one row per habit per period) — resolve the period row effective on `habit_date`, joining on `habit_key` alone fans out |
 | `habit_period` | string | degenerate: day / week / month |
 | `source_id` | string | lineage: Notion `page_id`, cast date, or engagement id |
 | `habit_value` | numeric | measure; 1/0 for tickbox, value for numbers/counts |
@@ -298,9 +309,9 @@ alike.
 |---|---|---|
 | Habit completion | completion_rate = `sum(is_complete) / count(*)` per habit per week/month/year, `where is_active` | `fct_habit_occurrence` + `dim_date` |
 | Habit completion | streak of consecutive complete weeks/months | `fct_habit_occurrence` |
-| Adherence | `target_met` = completion_rate `>= dim_habit.target_pct` | completion_rate + `dim_habit` |
+| Adherence | `target_met` = completion_rate `>= dim_habit.target_pct` | completion_rate + period-resolved `dim_habit` row (effective on the occurrence date; never join on `habit_key` alone) |
 | Adherence | gap = `target_pct - completion_rate`; % of active goals met | above |
-| Adherence | below-threshold alert for number habits (`is_below_threshold`) | `fct_habit_occurrence` + `dim_habit` |
+| Adherence | below-threshold alert for number habits (`is_below_threshold`) | `fct_habit_occurrence` + period-resolved `dim_habit` row |
 | Relationship | 1:1 / group / synchronous / async engagements per week | `fct_engagement` (distinct `engagement_id`) |
 | Relationship | distinct contacts met per month; contacts by group or tier | `fct_engagement` + `dim_person`/`dim_group` |
 | Relationship | tier cadence adherence = engagements per tier per `cadence_period` vs `cadence_value` | `fct_engagement` + `dim_group` + `dim_group_tier` |
@@ -331,9 +342,15 @@ rows in the habit fact with detail in the health-session fact.
 
 ## Decisions and risks (resolved)
 
-1. **Goal-target history.** `dim_habit` is SCD type 1 by choice — the habit-reference
-   source only retains the current snapshot, and historical target changes are not
-   required. Adherence is measured against current targets.
+1. **Goal-target history.** Tracked via yearly reference rows: adding a new
+   Notion habit-reference row per year (same name, new `start_date`, revised
+   target/threshold) keeps each year's goals, and occurrences resolve against
+   the row effective on their date, so a new year's targets are not
+   retroactive. The previous row may optionally get an `end_date` of the prior
+   Dec 31; latest-start-wins makes it non-essential. A reference row added or
+   changed after occurrences in its period were loaded (outside the fact's
+   trailing 14-day window) leaves those occurrences stale until the monthly
+   full refresh.
 2. **Time spine range.** Extend `time_spine_daily` to start 2016-01-01 so all Google
    Health history is covered by `dim_date`.
 3. **Engagement grain.** Bridge grain only (per engagement-contact); no separate
@@ -344,8 +361,10 @@ rows in the habit fact with detail in the health-session fact.
    (`int_habits` keeps only meetings/calls) but ARE present in `fct_engagement`, so
    channel-level relationship reporting is possible while habit adherence follows the
    existing definition.
-6. **`dim_habit` surrogate.** The canonical `habit_key` doubles as the dimension
-   surrogate (unique and immutable); no separate hash is generated.
+6. **`dim_habit` key.** One row per habit per effective period, keyed by the
+   surrogate `habit_period_key` hashed from (`habit_key`, `start_date`) —
+   every table carries a single-column unique key (enforced by dbt-bouncer).
+   `habit_key` remains the natural key the fact resolves on.
 
 ## Subsequent implementation steps
 

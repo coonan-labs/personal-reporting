@@ -167,11 +167,12 @@ from their upstream inputs until a full refresh:
   refresh. For habits the window is 14 days on the week-start `habit_date`,
   which covers engagements up to ~20 days old; for health it is 9 calendar
   dates on `session_date`; for engagement 7 days on `occurred_at`.
-- A change to **`dim_habit`** (e.g. a threshold change), which retroactively
-  changes `is_complete` for **all** historical habit occurrences. `dim_habit`
-  is a full-refresh SCD1 dimension rebuilt every run, but the fact only
-  reprocesses the trailing window, so a threshold change is not reflected in
-  older occurrences until a full refresh.
+- A **`dim_habit`** reference row added or changed after occurrences in its
+  effective period were loaded. Yearly reference rows resolve per occurrence
+  date, so a new year's row added before its `start_date` is not retroactive;
+  but the fact only reprocesses the trailing window, so a late-added or
+  edited row is not reflected in older occurrences in its period until a
+  full refresh.
 
 ## The bound: monthly full refresh
 
